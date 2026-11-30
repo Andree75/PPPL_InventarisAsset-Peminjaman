@@ -2,7 +2,7 @@
 
 CampusAsset adalah aplikasi web untuk mengelola siklus hidup aset kampus—registrasi, penempatan, mutasi, peminjaman, pemeliharaan, hingga penghapusan—dengan jejak audit lengkap dan akses berbasis peran. Aplikasi ini menyatukan data aset dengan aturan status yang tegas, peminjaman bebas bentrok, dan riwayat mutasi yang dapat ditelusuri.
 
-Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login dan dashboard berbasis peran dengan akun dummy, serta mengelola data simulasi.
+Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, dan halaman admin baca-saja dengan akun dummy, serta mengelola data simulasi.
 
 > **Simulasi pendidikan:** seluruh akun dan data bersifat fiktif serta tidak menggunakan data pengguna nyata. Peran dan alur dalam aplikasi merupakan simulasi, bukan representasi struktur atau SOP UISI.
 
@@ -59,16 +59,17 @@ Data awal juga disiapkan otomatis saat server dimulai. Jika dijalankan berulang,
 
 ## Menggunakan aplikasi
 
-Buka **http://localhost:3000**, lalu pilih **Masuk ke CampusAsset**.
+Buka **http://localhost:3000**. Server langsung mengarahkan Anda: tanpa sesi aktif ke halaman login, dengan sesi aktif ke dashboard.
 
 | Halaman | Alamat | Kegunaan |
 |---|---|---|
-| Halaman utama | `http://localhost:3000/` | Informasi aplikasi dan tautan menuju login |
+| Alamat utama | `http://localhost:3000/` | Mengarahkan ke login (belum masuk) atau dashboard (sudah masuk) |
 | Login | `http://localhost:3000/login.html` | Masuk dengan akun dummy |
-| Dashboard | `http://localhost:3000/dashboard.html` | Informasi akun dan peran setelah login |
+| Dashboard | `http://localhost:3000/dashboard.html` | Profil akun dan fitur yang tersedia untuk peran Anda |
+| Halaman admin | `http://localhost:3000/admin.html` | Ringkasan daftar akun, hanya untuk Super Admin (baca-saja) |
 | Health check | `http://localhost:3000/api/health` | Status aplikasi dan database |
 
-Setelah login berhasil, dashboard menampilkan nama, peran, dan ID unit akun. Gunakan tombol **Keluar** untuk mengakhiri sesi dan kembali ke halaman login.
+Setelah login berhasil, dashboard menampilkan nama dan peran akun. Baris **Unit** hanya muncul untuk akun yang memiliki unit—`admin.dummy` tidak memiliki unit sehingga baris itu disembunyikan. Super Admin melihat panel **Kelola akun** berisi tautan ke halaman admin; peran lain melihat pesan bahwa fitur perannya tersedia pada story berikutnya. Gunakan tombol **Keluar** untuk mengakhiri sesi dan kembali ke halaman login.
 
 ## Akun dummy
 
@@ -86,6 +87,61 @@ Gunakan password **`CampusAsset!2026`** untuk seluruh akun berikut. Password ini
 - Sesi berlaku selama **8 jam** atau sampai pengguna keluar.
 - Seluruh sesi berakhir ketika server atau container dimulai ulang; pengguna perlu login kembali.
 - Setelah **5 kegagalan login dalam 10 menit** untuk kombinasi IP dan username yang sama, percobaan berikutnya dibatasi sementara.
+
+## Hak akses dan halaman admin
+
+Otorisasi diperiksa di server pada setiap request memakai peran akun dari database—bukan dari cookie, URL, atau JavaScript halaman. Perubahan peran atau status nonaktif langsung berlaku pada request berikutnya tanpa login ulang.
+
+| Halaman / aksi | Unit Peminjam | Staf Lapangan | Supervisor Sarpras | Super Admin |
+|---|---:|---:|---:|---:|
+| Login, dashboard, dan sesi sendiri | ✅ | ✅ | ✅ | ✅ |
+| Halaman admin dan daftar akun (baca-saja) | ❌ | ❌ | ❌ | ✅ |
+
+**Halaman admin** menampilkan username, nama, peran, unit, dan status aktif seluruh akun. Datanya diambil setelah halaman terbuka; HTML awal tidak memuat daftar akun maupun kredensial. Tidak ada tombol tambah/ubah/hapus akun pada tahap ini.
+
+Keputusan peminjaman belum berfungsi pada tahap ini (menunggu US-09). Matriks rute lengkap, kode status, dan catatan keamanan ada di [`docs/architecture.md`](docs/architecture.md).
+
+### Mencoba akses admin
+
+1. Masuk sebagai `admin.dummy` (password `CampusAsset!2026`).
+2. Buka **Kelola akun** dari dashboard, atau langsung `http://localhost:3000/admin.html`. Daftar akun muncul di tabel.
+3. Keluar, lalu masuk sebagai `staff.dummy`. Tautan **Kelola akun** tidak muncul.
+4. Buka langsung `http://localhost:3000/admin.html`. Server menjawab **403** dengan halaman "Akses ditolak" dan tautan kembali ke dashboard—bukan halaman admin.
+5. Tanpa login (jendela privat atau setelah keluar), buka alamat yang sama. Server mengalihkan ke `/login.html`.
+
+Daftar akun hanya berisi field publik (username, nama, peran, unit, status aktif); tidak ada password, email, maupun ID internal. Halaman admin disimpan di luar folder publik (`frontend/src/private/admin.html`) dan hanya dikirim setelah pemeriksaan peran, sehingga varian penulisan path maupun alias nama file berakhir `404`. Detail perilaku dan matriks pengujian ada di **[`docs/architecture.md`](docs/architecture.md)**.
+
+### Batas tahap saat ini
+
+- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, dan ringkasan akun baca-saja. Registrasi aset, peminjaman, persetujuan, pemeliharaan, dan audit log belum ada; aplikasi ini belum siap produksi.
+- **Halaman admin hanya baca-saja.** Tidak ada CRUD akun, ubah peran, atau nonaktifkan akun lewat aplikasi (US-03).
+- **Peran bukan kepemilikan.** Staf Lapangan dan Supervisor Sarpras belum boleh memutuskan peminjaman apa pun; batas itu baru ditegakkan di US-09.
+- **Tampilan masih sementara.** UI native HTML/CSS/JS akan diganti Vue; desain ulang dan polish tampilan bukan bagian acceptance US-02.
+- **Satu proses saja.** Sesi dan penghitung login disimpan di memori proses, sehingga semua sesi berakhir saat server/container dimulai ulang dan tidak dibagi antar-instance. Deployment produksi membutuhkan session store bersama dan HTTPS.
+
+## Memverifikasi instalasi
+
+```bash
+npm test            # seluruh test backend (68 test)
+npm run lint
+docker compose config
+```
+
+Test memakai database sementara sehingga tidak menyentuh data developer. Untuk smoke test akses admin, detail kontrak API, status kode, dan catatan keamanan, lihat **[`docs/architecture.md`](docs/architecture.md)**.
+
+## Arsitektur singkat
+
+CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan halaman sekaligus, dengan database SQLite satu file lewat `node:sqlite`. Frontend berupa HTML/CSS/JavaScript native tanpa framework dan tanpa bundler. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
+
+```
+backend/src/    server.js · app.js · config.js
+                auth/ (login, sesi, guard peran, limiter)
+                db/   (migrasi, seed, reset)
+frontend/src/pages/     login · dashboard (+ aset: admin.js, styles.css)
+frontend/src/private/   admin.html (di luar folder publik, hanya lewat route ber-guard)
+```
+
+**Vue dan PostgreSQL belum dimigrasikan** dan berada di luar cakupan story saat ini; stack yang berjalan tetap Node.js + Express + SQLite + JavaScript native. Rincian struktur, rute, matriks akses, dan batas keamanan ada di **[`docs/architecture.md`](docs/architecture.md)**; alasan pemilihan stack ada di [`docs/adr/ADR-001-stack.md`](docs/adr/ADR-001-stack.md).
 
 ## Konfigurasi opsional
 
@@ -110,7 +166,7 @@ Pengaturan yang tersedia:
 | `DB_PATH` | `data/campusasset.sqlite` | Lokasi database SQLite; aktifkan barisnya di `.env` untuk mengubahnya |
 | `NODE_ENV` | `development` | Mode aplikasi; biarkan `development` untuk penggunaan lokal |
 
-File `.env` bersifat lokal dan tidak perlu dibagikan. Docker Compose menggunakan konfigurasi container dan port `3000` secara default.
+File `.env` bersifat lokal dan tidak perlu dibagikan. Setelan di tabel ini hanya berlaku untuk Node.js lokal: Docker Compose tidak membaca `.env` dan tidak meneruskan variabel apa pun ke container. Container selalu memakai port `3000` dan `NODE_ENV=development` dari image, dengan database di volume `/app/data`.
 
 > Jangan menggunakan `NODE_ENV=production` melalui HTTP lokal. Mode tersebut menonaktifkan data awal otomatis dan mewajibkan koneksi HTTPS untuk cookie sesi.
 
@@ -176,6 +232,8 @@ Nama volume Docker mengikuti nama direktori repository. Gunakan `docker volume l
 | Login menghasilkan `401` | Periksa kembali username dan password pada tabel akun dummy. Username peka terhadap huruf besar dan kecil. |
 | Login menghasilkan `429` | Tunggu sampai batas waktu 10 menit berakhir, lalu coba kembali dengan kredensial yang benar. Memulai ulang server/container juga menghapus penghitung sementara dan seluruh sesi aktif. |
 | Setelah login kembali ke halaman login | Buka aplikasi melalui `http://localhost:3000`, izinkan cookie untuk situs lokal, dan pastikan `NODE_ENV` tetap `development` saat menggunakan HTTP. |
+| Halaman admin dialihkan ke login padahal sudah masuk | Sesi berakhir (server dimulai ulang) atau akun dinonaktifkan. Login ulang sebagai `admin.dummy`. |
+| `/admin.html` atau `/api/admin/users` menjawab `403` | Akun yang dipakai bukan Super Admin. Hanya `admin.dummy` yang boleh membuka daftar akun; ini perilaku yang benar. |
 | Perubahan kode tidak muncul di Docker | Bangun ulang container dengan `docker compose up --build -d`. |
 | `database is locked` | Hentikan proses lain yang menggunakan database yang sama. Jangan menjalankan server Node.js lokal dan container secara bersamaan dengan database yang sama. |
 | Data hilang setelah `docker compose down -v` | Perintah tersebut memang menghapus volume database. Jalankan aplikasi kembali untuk membuat data simulasi awal; perubahan data yang telah dihapus tidak dapat dipulihkan melalui aplikasi. |

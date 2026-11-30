@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Kelola akun — CampusAsset</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./admin.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Lewati ke konten utama</a>
+    <header class="app-header">
+      <div class="header-inner">
+        <div>
+          <p class="brand">CampusAsset</p>
+          <p class="simulation-label">Simulasi pendidikan · Bukan sistem resmi UISI</p>
+        </div>
+        <nav class="app-nav" aria-label="Navigasi utama">
+          <a href="/dashboard.html">Dashboard</a>
+          <a href="/admin.html" aria-current="page">Kelola akun</a>
+        </nav>
+        <button id="logout-button" class="button-secondary" type="button">Keluar</button>
+      </div>
+    </header>
+    <main id="main-content" class="app-main" tabindex="-1">
+      <div class="page-heading">
+        <p class="eyebrow">Administrasi</p>
+        <h1>Kelola akun</h1>
+        <p class="lead">Ringkasan akun dan hak akses pengguna CampusAsset.</p>
+      </div>
+      <p id="admin-status" class="status" role="status" aria-live="polite" aria-atomic="true">Memuat daftar akun…</p>
+      <p id="admin-error" class="status error-message" role="alert" aria-atomic="true" tabindex="-1"></p>
+      <button id="retry-button" type="button" hidden>Coba lagi</button>
+      <section id="users-panel" class="panel" aria-labelledby="users-heading" hidden>
+        <h2 id="users-heading" tabindex="-1">Daftar akun</h2>
+        <p id="empty-state" class="empty-state" hidden>Belum ada akun untuk ditampilkan.</p>
+        <div id="users-table-region" class="table-scroll" tabindex="0" role="region" aria-label="Daftar akun, dapat digulir horizontal">
+          <table>
+            <caption class="visually-hidden">Daftar akun CampusAsset</caption>
+            <thead>
+              <tr>
+                <th scope="col">Username</th>
+                <th scope="col">Nama</th>
+                <th scope="col">Peran</th>
+                <th scope="col">Unit</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody id="users-body"></tbody>
+          </table>
+        </div>
+      </section>
+      <p id="logout-error" class="status error-message" role="alert" aria-atomic="true"></p>
+    </main>
+  </body>
+</html>

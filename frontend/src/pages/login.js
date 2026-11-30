@@ -39,12 +39,16 @@ form.addEventListener('submit', async (event) => {
     statusMessage.textContent = (!response.ok && body?.error?.message) || 'Login gagal. Silakan coba lagi.';
     button.disabled = false;
     button.textContent = 'Masuk';
-    form.elements.password.value = '';
-    form.elements.password.focus();
+    if (body?.error?.code === 'INVALID_CREDENTIALS') {
+      form.elements.password.value = '';
+      form.elements.password.focus();
+    } else {
+      statusMessage.focus();
+    }
   } catch {
     statusMessage.textContent = 'Tidak dapat terhubung ke server. Periksa koneksi lalu coba lagi.';
     button.disabled = false;
     button.textContent = 'Masuk';
-    form.elements.password.focus();
+    statusMessage.focus();
   }
 });

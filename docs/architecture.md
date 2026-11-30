@@ -1,0 +1,204 @@
+# Arsitektur CampusAsset
+
+Dokumen teknis untuk pengembang dan reviewer. Panduan pengguna ada di [`../README.md`](../README.md).
+
+## 1. Stack aktual
+
+| Lapisan | Teknologi | Catatan |
+|---|---|---|
+| Runtime | Node.js **24.2+** | Wajib: `node:sqlite` dan `import.meta.main` untuk skrip seed/reset |
+| HTTP | Express **5** | Satu-satunya dependency runtime |
+| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js` |
+| Frontend | HTML + CSS + JavaScript native | Tanpa framework, tanpa bundler; halaman publik di `frontend/src/pages/`, shell admin di `frontend/src/private/` |
+| Test | `node:test` + `node:assert` | `npm test` |
+| Lint | ESLint | `npm run lint` |
+| Container | Docker + Docker Compose v2 | Satu service `app`, port 3000, volume `app-data` di `/app/data` |
+
+Keputusan stack beserta alternatif yang ditolak ada di [`adr/ADR-001-stack.md`](adr/ADR-001-stack.md).
+
+**Vue dan PostgreSQL belum dimigrasikan** dan berada di luar story US-02. Keduanya masih kandidat untuk tahap berikutnya, bukan bagian dari implementasi saat ini. Klaim "native JS + SQLite" di dokumen ini menggambarkan kode yang benar-benar berjalan.
+
+**Keputusan owner soal UI:** tampilan native (HTML/CSS/JS) bersifat sementara dan akan diganti Vue. Desain ulang, polish, audit mobile/aksesibilitas baru, dan migrasi Vue **bukan** bagian acceptance US-02; yang diverifikasi hanya fungsi, RBAC, dan keamanan. Tampilan yang ada dibiarkan apa adanya.
+
+## 2. Bentuk monolitik
+
+Aplikasi adalah **satu proses Node.js** yang melayani API dan halaman statis sekaligus:
+
+```
+backend/src/
+  server.js        # entrypoint: load config, buka DB, migrasi+seed, listen
+  config.js        # .env opsional, DATA_DIR/DB_PATH/PORT/NODE_ENV
+  app.js           # rakit middleware: health, auth, guard RBAC + normalisasi path statis, redirect root, static, 404, error
+  auth/
+    routes.js      # login/session/logout, cookie, rate limit, no-store
+    guard.js       # requireAuthentication / requireRole
+    password.js    # scrypt + salt, timingSafeEqual
+    sessionStore.js# Map in-memory, TTL 8 jam
+    loginLimiter.js# 5 kegagalan / 10 menit per IP+username
+  db/
+    index.js       # buka koneksi, assertInsideDataDir
+    migrate.js     # runner migrasi (file SQL di db/migrations/)
+    seed.js        # data sintetis idempoten
+    reset.js       # hapus DB development lalu migrasi+seed
+frontend/src/pages/          # root statis (publik)
+  index.html                 # placeholder publik; kanonik `/` dan `/index.html` dijawab route redirect
+  login.html, dashboard.html
+  dashboard.js, admin.js, styles.css
+frontend/src/private/        # di luar root statis
+  admin.html                 # shell halaman admin, hanya lewat route ber-guard
+```
+
+`frontend/src/private/` sengaja berada di luar `frontend/src/pages/`, sehingga `express.static` tidak dapat menjangkaunya lewat nama pendek, alternate data stream, sufiks, atau alias filesystem lain. Shell hanya dikirim oleh route ber-guard dengan `sendFile` ke path tetap (tidak pernah diturunkan dari URL), setelah `requireRole('SUPER_ADMIN')` untuk GET/HEAD. `admin.js` dan `styles.css` tetap publik karena tidak memuat data; datanya baru diambil `/api/admin/users` yang juga ber-guard.
+
+Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. Semua state proses (sesi, penghitung login) hidup di memori proses yang sama.
+
+## 3. Rute dan status
+
+| Rute | Metode | Akses | Hasil |
+|---|---|---|---|
+| `/api/health` | GET | publik | `200 {"status":"ok","database":"ok"}`; `503` bila query DB gagal |
+| `/api/auth/login` | POST | publik | `200` + `Set-Cookie`, atau `400/401/413/415/429` |
+| `/api/auth/session` | GET | publik | `200 {authenticated:true,user}` atau `{authenticated:false}` |
+| `/api/auth/logout` | POST | publik | `200 {loggedOut:true}` |
+| `/api/admin/users` | GET | `SUPER_ADMIN` | `200 {users:[...]}`; anon `401`; peran lain `403` |
+| `/admin.html` | GET/HEAD | `SUPER_ADMIN` | `200` shell dari `frontend/src/private/`; anon `302 → /login.html`; peran lain `403` HTML |
+| varian penulisan path admin (`/%61dmin.html`, `/admin%2Ehtml`, `//admin.html`, `/./admin.html`, `/x/%2e%2e/admin.html`) | GET | sama dengan `/admin.html` | guard menormalkan path seperti `express.static`, jadi hasilnya identik: anon `302`, non-admin `403`, admin `200` |
+| `/admin.html/`, `/admin.html/missing` | GET | — | `404` untuk semua peran (tidak pernah membuka shell) |
+| alias filesystem (`/admin~1.htm`, `/ADMIN~1.HTM`, `/admin%7E1.htm`, `/admin.html::$DATA`, `/admin.html.`, `/admin.html%20`, `/admin.html%2f`) | GET | — | `404` untuk semua peran; shell tidak ada di root statis, jadi alias tidak punya file tujuan |
+| `/api/loans/:loanId/decision` | POST | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | anon `401`; peminjam/admin `403`; staff/supervisor `404 Not found` (handler US-09 belum ada) |
+| `/` dan `/index.html` | GET/HEAD | publik | `302`: ke `/dashboard.html` bila sesi aktif, ke `/login.html` bila tidak; `Cache-Control: no-store`. Didaftarkan sebelum static |
+| halaman publik lain (`/login.html`, `/dashboard.html`, aset statis) | GET | publik | `200` |
+| path tak dikenal | apa pun | — | `404 text/plain "Not found"` |
+
+Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 405.
+
+### Field API admin
+
+`GET /api/admin/users` hanya mengembalikan `username`, `displayName`, `role`, `unitId`, `isActive`, terurut menurut `username`. Tidak ada ID internal, email, password hash, atau timestamp. Endpoint read-only; seluruh respons `Cache-Control: no-store`.
+
+## 4. Keamanan dan perilaku
+
+- **Root mengikuti sesi.** `GET`/`HEAD` `/` dan `/index.html` dijawab route sebelum static: `302` ke `/dashboard.html` bila `resolveSession` menemukan sesi aktif, ke `/login.html` bila tidak, selalu `Cache-Control: no-store`. Karena sesi dibaca ulang dari DB, akun nonaktif diperlakukan seperti anonymous. Method lain jatuh ke `404` standar. **Residual SEC-20 (low):** varian ejaan `index.html` yang dinormalisasi static server dapat menyajikan placeholder publik `200`, bukan redirect; tidak ada data akun atau bypass otorisasi dan diterima untuk US-02.
+
+- **Peran berasal dari server.** `resolveSession` membaca ulang baris `users` aktif pada setiap request. Role/unit/username di body, query, header, atau JavaScript klien tidak pernah dipercaya. Perubahan peran atau `is_active=0` langsung berlaku pada request berikutnya tanpa login ulang.
+- **Sesi** adalah token acak di `Map` in-memory (token di-hash SHA-256 sebagai kunci), TTL 8 jam, cookie `HttpOnly; SameSite=Strict; Path=/` (plus `Secure` bila `NODE_ENV=production`). Restart proses menghapus semua sesi.
+- **Rate limit login** in-memory: 5 kegagalan per kombinasi IP+username (username dinormalisasi trim + lowercase) dalam 10 menit, lalu `429 LOGIN_RATE_LIMITED` dengan `Retry-After`.
+- **Origin check** pada POST auth: `Origin` yang host-nya berbeda dari `Host` ditolak `403 ORIGIN_NOT_ALLOWED`. Tidak ada CORS.
+- **Batas body**: 16 KB, `Content-Type` harus JSON, timeout baca 10 detik.
+- **Pesan error** memakai envelope `{error:{code,message}}` dengan kode `AUTHENTICATION_REQUIRED`, `FORBIDDEN`, `INVALID_CREDENTIALS`, `VALIDATION_ERROR`, `LOGIN_RATE_LIMITED`.
+- **Cache**: semua respons auth, `/api/admin/users`, dan `/admin.html` (termasuk penolakan dan redirect) memakai `Cache-Control: no-store`; HTML yang dihasilkan server juga `X-Content-Type-Options: nosniff`. Route keputusan juga `no-store` pada `401`, `403`, dan `404`.
+- **Shell admin tidak publik.** `admin.html` hanya ada di `frontend/src/private/`, di luar root statis. Satu route ber-guard (`requireRole('SUPER_ADMIN')` untuk GET/HEAD) mengirimnya dengan `sendFile` ke path tetap; alias filesystem, dot segment, dan sufiks berakhir `404`.
+- **Tidak ada kebocoran**: halaman penolakan `/admin.html` tidak memuat shell admin, tabel, script, maupun tautan API.
+
+### Batas yang diketahui saat ini
+
+1. **Role guard ≠ kepemilikan resource.** US-09 wajib menambahkan pemeriksaan penanggung jawab aset, status pengajuan, validasi keputusan, transaksi, dan audit sebelum route keputusan berfungsi.
+2. **Satu proses.** Sesi dan limiter tidak dibagi antar-instance; produksi membutuhkan session store bersama dan HTTPS.
+3. **Folder `private/` tidak boleh dijadikan static root.** Menambah `frontend/src/private` ke `express.static` akan mengembalikan seluruh masalah akses shell. Symlink dari `pages/` menuju `private/` bukan skenario repo ini dan tidak ditangani khusus.
+
+## 5. Database dan data sintetis
+
+- Lokasi default `data/campusasset.sqlite` (relatif ke root repo); `DATA_DIR` dan `DB_PATH` dapat diubah untuk Node.js lokal. `DB_PATH` harus berada di dalam `DATA_DIR`, jika tidak `npm run db:reset` menolak.
+- Migrasi dan seed berjalan otomatis saat server start. Seed idempoten.
+- Akun dummy (password `CampusAsset!2026`): `staff.dummy`, `peminjam.dummy`, `supervisor.dummy`, `admin.dummy`.
+- `npm run db:reset` menghapus file DB development lalu migrasi + seed ulang. Di Docker, restart `app` setelah reset agar proses memakai file baru.
+- Test memakai SQLite in-memory atau direktori temp OS, bukan database developer.
+
+## 6. Verifikasi dan smoke test
+
+Perintah dasar:
+
+```bash
+npm test          # 68 test: auth, session, rate limit, RBAC, guard path+alias, root redirect, regresi
+npm run lint
+docker compose config
+docker compose exec app npm test     # di container yang berjalan
+```
+
+### Smoke test akses admin (PowerShell)
+
+Jalankan di terminal lain selagi aplikasi hidup:
+
+```powershell
+$login = @{ username = 'admin.dummy'; password = 'CampusAsset!2026' } | ConvertTo-Json
+
+# 1. Login admin -> 200, cookie sesi disimpan di $admin
+Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVariable admin `
+  -ContentType 'application/json' -Body $login | Select-Object StatusCode
+
+# 2. Daftar akun -> 200, no-store, hanya field publik
+$r = Invoke-WebRequest http://localhost:3000/api/admin/users -WebSession $admin
+$r.StatusCode; $r.Headers['Cache-Control']; $r.Content
+
+# 3. Halaman admin -> 200, berisi "Kelola akun"
+(Invoke-WebRequest http://localhost:3000/admin.html -WebSession $admin).StatusCode
+```
+
+Penolakan yang diharapkan:
+
+```powershell
+# Tanpa sesi: halaman 302 ke login, API 401
+(Invoke-WebRequest http://localhost:3000/admin.html -MaximumRedirection 0 -ErrorAction SilentlyContinue).StatusCode
+try { Invoke-WebRequest http://localhost:3000/api/admin/users } catch { [int]$_.Exception.Response.StatusCode }
+
+# Non-admin: 403 untuk halaman dan API
+$staff = @{ username = 'staff.dummy'; password = 'CampusAsset!2026' } | ConvertTo-Json
+Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVariable staff `
+  -ContentType 'application/json' -Body $staff | Out-Null
+try { Invoke-WebRequest http://localhost:3000/admin.html -WebSession $staff } catch { [int]$_.Exception.Response.StatusCode }
+try { Invoke-WebRequest http://localhost:3000/api/admin/users -WebSession $staff } catch { [int]$_.Exception.Response.StatusCode }
+```
+
+Dengan `curl`:
+
+```bash
+curl -s -c admin.txt -H 'Content-Type: application/json' \
+  -d '{"username":"admin.dummy","password":"CampusAsset!2026"}' http://localhost:3000/api/auth/login
+curl -si -b admin.txt http://localhost:3000/api/admin/users | head -n 12
+curl -si -b admin.txt http://localhost:3000/admin.html | head -n 12
+curl -si http://localhost:3000/admin.html | head -n 3            # 302 ke /login.html
+```
+
+### Hasil terukur (US-02, container Linux)
+
+| Pemeriksaan | Hasil |
+|---|---|
+| `GET /api/health` | `200 {"status":"ok","database":"ok"}` |
+| `GET /` dan `/index.html` (anonymous) | `302 → /login.html`, `Cache-Control: no-store` |
+| `GET /` dan `/index.html` (admin/staff login) | `302 → /dashboard.html`, `no-store` |
+| `GET /dashboard.html` (semua peran aktif) | `200 text/html` |
+| login `admin.dummy` | `200` + `Set-Cookie` |
+| `GET /api/admin/users` (admin) | `200`, `Cache-Control: no-store`, 4 akun, field publik saja |
+| `GET /admin.html` (admin) | `200 text/html`, `no-store`, `nosniff`, berisi `<h1>Kelola akun</h1>` (dikirim dari `frontend/src/private/` lewat `sendFile` path tetap) |
+| `GET /admin.html` (anonim) | `302 → /login.html`, `no-store`, `nosniff`, tanpa shell |
+| `GET /api/admin/users` (anonim) | `401 AUTHENTICATION_REQUIRED`, `no-store` |
+| staff / peminjam / supervisor → `/admin.html` | `403 text/html` "Akses ditolak", `no-store`, `nosniff`, tanpa shell |
+| staff / peminjam / supervisor → `/api/admin/users` | `403 FORBIDDEN`, `no-store` |
+| alias filesystem (`/admin~1.htm`, `/admin.html::$DATA`, `/admin.html.`, `/admin.html%20`, `/admin.html%2f`) | `404 text/plain` untuk anon, staff, supervisor, dan admin; tanpa shell (Linux container **dan** host Windows) |
+| `HEAD /admin.html` (anon / staff / admin) | `302 → /login.html` / `403` / `200`, semuanya `no-store` + `nosniff` |
+| `POST …/decision` | anon `401`; peminjam & admin `403`; staff & supervisor `404 text/plain "Not found"`; semuanya `no-store` |
+| `POST /api/auth/logout` | `200 {"loggedOut":true}` |
+
+Verifikasi UI dilakukan di Chrome dan Edge (login keempat peran, halaman admin, logout, kondisi negatif/loading/error/empty/retry, serta lebar mobile dan desktop) dan dilaporkan lulus pada handoff Frontend; hasil di atas adalah pengukuran HTTP saya sendiri pada container Linux.
+
+### Matriks varian path admin (hasil saya jalankan sendiri)
+
+Dikirim lewat socket mentah di container Linux agar klien tidak menormalkan dot segment. Shell hanya ada di `frontend/src/private/`, jadi seluruh varian alias berakhir di 404 apa pun perannya.
+
+| Path | anon | staff / peminjam / supervisor | admin |
+|---|---|---|---|
+| `/admin.html` | 302 → login | 403, tanpa shell | 200 shell |
+| `/%61dmin.html` | 302 → login | 403, tanpa shell | 200 shell |
+| `/admin%2Ehtml` | 302 → login | 403, tanpa shell | 200 shell |
+| `//admin.html` | 302 → login | 403, tanpa shell | 200 shell |
+| `/./admin.html` | 302 → login | 403, tanpa shell | 200 shell |
+| `/x/%2e%2e/admin.html` | 302 → login | 403, tanpa shell | 200 shell |
+| `/admin~1.htm`, `/ADMIN~1.HTM`, `/admin%7E1.htm` | 404 | 404 | 404 |
+| `/admin.html::$DATA`, `/ADMIN.HTML::$DATA` | 404 | 404 | 404 |
+| `/admin.html.`, `/admin.html%20`, `/admin.html%2f` | 404 | 404 | 404 |
+
+Semua respons 302/403/200 di atas `no-store` + `nosniff`; seluruh 404 tanpa shell. `HEAD /admin.html` mengikuti hasil GET (anon 302, staff 403, admin 200 `no-store`).
+
+Kontrol negatif: `/login.html`, `/a/../login.html`, `/admin.js`, dan `/styles.css` tetap `200` publik untuk semua peran (aset publik, tanpa data); `/admin.html/` dan `/admin.html/missing` `404` untuk semua peran; `/admin.html/..` dijawab `301` oleh lapisan statis.
+
+Host Windows diuji terpisah dengan `createApp` + `pagesDir` yang sama (jalur `npm start`), hasilnya konsisten: kanonik + encoded 302/403/200 sesuai peran dengan `no-store`+`nosniff`, dan seluruh alias (8.3 short name, ADS, titik, `%20`, `%2f`) `404` tanpa shell untuk anon, staff, maupun admin. Alias tidak lagi berbahaya karena tidak ada file `admin.html` di root statis yang bisa dijangkau.
