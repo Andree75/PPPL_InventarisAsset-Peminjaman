@@ -1,7 +1,5 @@
 # CampusAsset
 
-> **Acuan produk bersama:** [PRD Sistem Inventory CampusAsset](prd.md). Seluruh spesifikasi, desain, implementasi, dan pengujian proyek harus mengacu pada dokumen tersebut; spesifikasi turunan tidak boleh mengubah kebutuhan produk tanpa revisi PRD.
-
 CampusAsset adalah aplikasi web untuk mengelola siklus hidup aset kampus—registrasi, penempatan, mutasi, peminjaman, pemeliharaan, hingga penghapusan—dengan jejak audit lengkap dan akses berbasis peran. Aplikasi ini menyatukan data aset dengan aturan status yang tegas, peminjaman bebas bentrok, dan riwayat mutasi yang dapat ditelusuri.
 
 Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login dan dashboard berbasis peran dengan akun dummy, serta mengelola data simulasi.
