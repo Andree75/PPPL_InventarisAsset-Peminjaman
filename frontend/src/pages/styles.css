@@ -1,0 +1,30 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.5;
+  color: #1f2937;
+  background: #f8fafc;
+}
+
+main {
+  width: min(100% - 2rem, 42rem);
+  margin-inline: auto;
+  padding-block: 4rem;
+}
+
+h1 {
+  margin-top: 0;
+  font-size: clamp(2rem, 8vw, 3rem);
+  line-height: 1.2;
+}
+
+.simulation-label {
+  padding: 1rem;
+  border-left: 0.25rem solid #1d4ed8;
+  background: #eff6ff;
+}

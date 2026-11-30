@@ -15,14 +15,13 @@
 
 Proyek ini dikembangkan sebagai studi kasus pendidikan untuk mata kuliah **IF13PP13 – Proyek Pengembangan Perangkat Lunak** di **UISI**.
 
-### 🎯 Tujuan Produk
-- Menyediakan **satu sumber data aset** yang konsisten dan dapat ditelusuri
-- Mencegah **konflik peminjaman** aset secara otomatis
-- Memastikan setiap perubahan status aset **tercatat di audit log** tanpa celah
+### Status saat ini (US-00 — fondasi)
+
+Yang sudah berjalan: server Express + SQLite (`node:sqlite`), migrasi, seed data sintetis idempoten, reset basis data development, halaman utama placeholder, dan container Docker. Login/RBAC/audit log/peminjaman aktif belum diimplementasikan (lihat tabel fitur di bawah sebagai rencana MVP).
 
 ---
 
-## ✨ Fitur Utama (MVP)
+## ✨ Rencana Fitur Utama (MVP)
 
 | Kode | Fitur | Deskripsi |
 |------|-------|-----------|
@@ -34,7 +33,7 @@ Proyek ini dikembangkan sebagai studi kasus pendidikan untuk mata kuliah **IF13P
 
 ---
 
-## 👥 Peran Pengguna
+## 👥 Peran Pengguna (direncanakan)
 
 | Peran | Kemampuan Utama |
 |-------|----------------|
@@ -50,66 +49,114 @@ Proyek ini dikembangkan sebagai studi kasus pendidikan untuk mata kuliah **IF13P
 ## 🚀 Cara Menjalankan
 
 ### Prasyarat
-- [Docker](https://www.docker.com/) & Docker Compose
-- Git
 
-### Langkah
+- **Lokal:** [Node.js 24+](https://nodejs.org/) dan Git
+- **Docker:** [Docker Desktop](https://www.docker.com/) (termasuk Docker Compose)
+
+### Opsi A — lokal (Node.js)
 
 ```bash
-# 1. Clone repository
-git clone https://github.com/<org>/campusasset.git
-cd campusasset
-
-# 2. Salin dan sesuaikan konfigurasi environment
-cp .env.example .env
-
-# 3. Jalankan aplikasi (satu perintah)
-docker compose up --build
-
-# 4. Jalankan seed data sintetis
-docker compose exec app npm run seed   # atau perintah seed sesuai stack
-
-# 5. Akses aplikasi
-# → http://localhost:3000
+git clone https://github.com/Andree75/PPPL_InventarisAsset-Peminjaman.git
+cd PPPL_InventarisAsset-Peminjaman
+npm ci
+npm run dev
 ```
 
-> Seluruh data yang digunakan adalah **data sintetis** yang dibangkitkan otomatis. Tidak ada data nyata kampus yang digunakan.
+Aplikasi tersedia di `http://localhost:3000`. Saat start, server menjalankan migrasi lalu seed (idempoten) sebelum melayani permintaan.
+
+### Opsi B — Docker
+
+```bash
+git clone https://github.com/Andree75/PPPL_InventarisAsset-Peminjaman.git
+cd PPPL_InventarisAsset-Peminjaman
+docker compose up --build
+```
+
+Aplikasi tersedia di `http://localhost:3000` (service `app`, container berjalan sebagai user non-root, data SQLite tersimpan di volume `app-data`). Migrasi dan seed berjalan otomatis saat container start.
+
+Cek status aplikasi: `http://localhost:3000/api/health` → `{"status":"ok","database":"ok"}`.
+
+### Konfigurasi (opsional, hanya untuk pengembangan lokal)
+
+```bash
+cp .env.example .env   # lalu sesuaikan PORT/NODE_ENV/DATA_DIR bila perlu
+```
+
+`.env` hanya berisi nilai lokal non-secret, tidak dibawa ke dalam image dan tidak dicommit. Container memakai default compose (port 3000).
+
+---
+
+## 🌱 Seed & Reset Basis Data
+
+```bash
+# Jalankan seed (idempoten; aman diulang, tidak menduplikasi fixture)
+npm run seed
+
+# Reset database development: hapus file SQLite, lalu migrasi + seed ulang
+npm run db:reset
+
+# Versi container
+docker compose exec app npm run seed
+docker compose exec app npm run db:reset
+```
+
+Reset ditolak bila `NODE_ENV=production` atau bila path database berada di luar direktori data proyek.
+
+### Akun dummy (data sintetis, bukan akun nyata)
+
+| Username | Peran | Unit |
+|----------|-------|------|
+| `staff.dummy` | STAFF_LAPANGAN | Unit Dummy Sarpras |
+| `peminjam.dummy` | UNIT_PEMINJAM | Unit Dummy FTI |
+| `supervisor.dummy` | SUPERVISOR_SARPRAS | Unit Dummy Sarpras |
+| `admin.dummy` | SUPER_ADMIN | — |
+
+Semua akun dummy memakai kata sandi publik simulasi `CampusAsset!2026` (hanya hash scrypt yang disimpan di database). Nilai ini bukan secret dan tidak boleh dipakai sebagai akun nyata. Login belum tersedia sampai US-01.
 
 ---
 
 ## 🧪 Menjalankan Pengujian
 
 ```bash
-# Unit test & integrasi
-docker compose exec app npm run test
+# Lint
+npm run lint
 
-# Laporan cakupan uji
-docker compose exec app npm run test:coverage
+# Test node:test (memakai database sementara, tidak menyentuh data developer)
+npm test
 
-# Uji lint
+# Validasi konfigurasi Docker Compose
+docker compose config
+
+# Versi container
 docker compose exec app npm run lint
+docker compose exec app npm test
 ```
 
 ---
 
 ## 🗂️ Struktur Folder
 
-```
-campusasset/
-├── backend/          # Logika server, API, domain
+```text
+PPPL_InventarisAsset-Peminjaman/
+├── backend/
 │   ├── src/
-│   │   ├── domain/   # State machine, aturan bisnis, pencegahan bentrok
-│   │   ├── api/      # Route & controller per fitur
-│   │   ├── middleware/  # Auth, RBAC, error handler
-│   │   └── db/       # Migrasi & seed
-│   └── tests/        # Unit test, integrasi, uji konkurensi
-├── frontend/         # Antarmuka per peran
-│   └── src/
-│       ├── pages/
-│       └── components/
+│   │   ├── server.js        # Start: migrasi → seed → listen
+│   │   ├── app.js           # Express app, halaman statis, /api/health
+│   │   ├── config.js        # Baca .env / variabel lingkungan
+│   │   └── db/              # koneksi, migrasi, seed, reset
+│   │       └── migrations/  # SQL migrasi berurutan
+│   └── tests/               # node:test (database + HTTP)
+├── frontend/
+│   └── src/pages/           # Halaman utama statis placeholder (HTML/CSS)
+├── docs/
+│   ├── adr/                 # Keputusan arsitektur
+│   ├── contracts/           # Kontrak API (OpenAPI)
+│   └── qa/                  # Laporan pengujian
+├── data/                    # File SQLite lokal (tidak dicommit)
 ├── docker-compose.yml
+├── Dockerfile
 ├── .env.example
-└── README.md
+└── package.json             # Skrip dev/migrate/seed/reset/test/lint
 ```
 
 ---
@@ -118,8 +165,7 @@ campusasset/
 
 - ✅ Tidak ada secret/kunci tersimpan di repository — konfigurasi lewat variabel lingkungan
 - ✅ Seluruh data pengguna dan aset adalah **data fiktif** (sintetis)
-- ✅ Data kuesioner dikumpulkan secara sukarela, anonim, tanpa data identitas sensitif
-- ✅ Penggunaan AI diperbolehkan untuk brainstorm & prototyping — seluruh output diverifikasi tim
+- ✅ Seed tidak berjalan bila `NODE_ENV=production`
 - ❌ Tidak mengklaim integrasi resmi ke ERP, SSO, atau sistem produksi UISI
 
 ---
