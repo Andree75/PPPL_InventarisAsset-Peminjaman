@@ -1,22 +1,27 @@
-# CampusAsset development container — SPEC US-00 §3: Node 24 monolit + node:sqlite.
-FROM node:24-slim
-
+# Build frontend Vue + Vben, then run the existing Express/SQLite monolith.
+FROM node:24-slim AS frontend-build
+RUN corepack enable
 WORKDIR /app
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+COPY apps/web-ele/package.json apps/web-ele/package.json
+COPY internal internal
+COPY packages packages
+RUN pnpm install --frozen-lockfile
+COPY apps/web-ele apps/web-ele
+COPY scripts scripts
+COPY LICENSE LICENSE
+RUN pnpm build
 
-# Install full deps (dev included) so npm test / npm run lint also work in the container.
-COPY package.json package-lock.json ./
-RUN npm ci
-
+FROM node:24-slim
+RUN corepack enable
+WORKDIR /app
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+RUN pnpm install --prod --frozen-lockfile --ignore-workspace
 COPY backend backend
-COPY frontend frontend
+COPY --from=frontend-build /app/frontend/dist frontend/dist
 COPY eslint.config.js .
-
-# SQLite file lives in /app/data (named volume); writable by the non-root user.
 RUN mkdir -p data && chown -R node:node /app
 USER node
-
 ENV NODE_ENV=development
 EXPOSE 3000
-
-# server.js runs migrations then idempotent seed before listening.
-CMD ["npm", "start"]
+CMD ["pnpm", "start"]

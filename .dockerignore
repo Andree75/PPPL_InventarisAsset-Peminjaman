@@ -1,5 +1,6 @@
 .git
 node_modules
+**/node_modules
 data
 .env
 *.sqlite
@@ -14,3 +15,5 @@ docker-compose.yml
 .dockerignore
 .gitignore
 .env.example
+frontend
+opencode.json

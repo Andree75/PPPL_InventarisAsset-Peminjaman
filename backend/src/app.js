@@ -4,7 +4,7 @@ import express from 'express';
 import { createRoleGuards, denyJson } from './auth/guard.js';
 import { createAuthRouter } from './auth/routes.js';
 
-const defaultPagesDir = join(dirname(fileURLToPath(import.meta.url)), '../../frontend/src/pages');
+const defaultPagesDir = join(dirname(fileURLToPath(import.meta.url)), '../../frontend/dist/pages');
 
 // Shared 404 body, also used by the not-yet-implemented decision route (T-201).
 const notFound = (request, response) => response.status(404).type('text/plain').send('Not found');
