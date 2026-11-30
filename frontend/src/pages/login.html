@@ -7,14 +7,17 @@
     <link rel="stylesheet" href="./styles.css">
     <script src="./login.js" defer></script>
   </head>
-  <body>
-    <main>
-      <h1>CampusAsset</h1>
-      <p class="simulation-label">
-        <strong>Simulasi pendidikan:</strong> Gunakan akun dummy. Aplikasi ini bukan sistem resmi UISI.
-      </p>
-      <section class="panel" aria-labelledby="login-heading">
-        <h2 id="login-heading">Masuk ke akun Anda</h2>
+  <body class="auth-page">
+    <main class="auth-layout">
+      <section class="auth-intro" aria-label="Tentang CampusAsset">
+        <p class="brand">CampusAsset</p>
+        <p class="eyebrow">Inventaris kampus dalam satu tempat</p>
+        <p class="intro-text">Masuk untuk mengakses fitur sesuai peran Anda.</p>
+        <p class="simulation-label"><strong>Simulasi pendidikan</strong> · Bukan sistem resmi UISI</p>
+      </section>
+      <section class="panel auth-panel" aria-labelledby="login-heading">
+        <h1 id="login-heading">Masuk ke CampusAsset</h1>
+        <p class="muted">Gunakan akun dummy yang telah disediakan.</p>
         <form id="login-form" method="post" action="/api/auth/login">
           <div class="field">
             <label for="username">Username</label>
@@ -22,13 +25,12 @@
           </div>
           <div class="field">
             <label for="password">Kata sandi</label>
-            <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+            <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" aria-describedby="form-status" required>
           </div>
-          <p id="form-status" class="status" role="alert" aria-live="assertive" aria-atomic="true"></p>
+          <p id="form-status" class="status form-status" role="alert" aria-atomic="true" tabindex="-1"></p>
           <button id="login-button" type="submit">Masuk</button>
         </form>
       </section>
-      <p><a href="./">Kembali ke halaman utama</a></p>
     </main>
   </body>
 </html>

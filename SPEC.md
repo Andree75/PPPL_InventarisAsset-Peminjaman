@@ -1,71 +1,111 @@
-# SPEC — US-01 Login & penyimpanan kata sandi hash
+# SPEC — US-02 Otorisasi berbasis peran di sisi server
 
-Acuan produk bersama: [`prd.md`](prd.md). Sumber US-01: GitHub issue Andree75/PPPL_InventarisAsset-Peminjaman#12 (dibuka kembali oleh pemilik setelah tertutup tanpa PR/implementasi), dibangun di atas US-00. Stack US-01 tetap Node.js 24 + Express 5 + SQLite dan HTML/CSS/JavaScript native. Rencana Vue/PostgreSQL dibahas melalui ADR terpisah, bukan di story ini.
+Acuan produk bersama: [`prd.md`](prd.md), khususnya FR-08 dan NFR-01. Sumber: GitHub issue Andree75/PPPL_InventarisAsset-Peminjaman#16. Story ini membangun di atas autentikasi US-01 dan tetap memakai Node.js 24 + Express 5 + SQLite serta HTML/CSS/JavaScript native.
 
-## 1. Scope
+## 1. Scope dan batas
 
-IN: login akun dummy aktif, verifikasi hash scrypt dengan salt, sesi cookie HTTP-only, status sesi, logout, halaman login/dashboard ringkas per peran, pengamanan input/cookie/rate limit sederhana, pengujian backend dan frontend, serta dokumentasi instalasi Docker.
+IN: middleware autentikasi/otorisasi server yang reusable; pemetaan hak empat peran; halaman admin terproteksi; ringkasan akun admin yang tidak sensitif; endpoint batas persetujuan yang menolak peran tidak berwenang; UI sesuai hak; root langsung ke login dan penyempurnaan visual/responsif dashboard; regression test API; dokumentasi operasional dan arsitektur; security review; QA.
 
-OUT: registrasi/lupa/reset password, SSO, MFA, RBAC endpoint domain (US-02), perubahan password, akun nyata kampus, session store terdistribusi, audit log, deployment production, serta migrasi Vue/PostgreSQL.
+OUT: pengajuan/keputusan peminjaman dan pemeriksaan penanggung jawab aset (US-09), CRUD/perubahan akun atau peran, audit log (US-03), registrasi aset, migrasi Vue/PostgreSQL, dan deployment production. Jangan membuat stub endpoint yang mengembalikan `403` untuk semua peran seolah-olah fitur telah diimplementasikan.
 
-## 2. Perilaku dan keamanan
+Ketiadaan handler domain yang sah tetap `404` setelah role guard. Jangan membuat stub yang mengembalikan `403` untuk semua peran. Pada US-02, pasang role guard pada batas `POST /api/loans/:loanId/decision`: role tidak sah ditolak, sedangkan staff/supervisor diteruskan ke 404 karena handler belum ada. Pada tahap integrasi US-09, handler keputusan ditambahkan setelah middleware yang sama dan resource ownership tetap diperiksa di US-09.
 
-- Login memakai username exact dan password dari akun seed. Hanya `is_active=1` yang berhasil.
-- Password tidak pernah disimpan/ditulis sebagai plaintext. Hash yang ada `scrypt$<salt-hex>$<hash-hex>` diverifikasi menggunakan `crypto.scryptSync` dan `timingSafeEqual`; hash malformed ditolak. Login username tidak dikenal tetap melakukan perhitungan dummy yang sebanding untuk mengurangi enumerasi/timing.
-- Request JSON maksimal 16 KiB; body harus objek dengan `username` dan `password` string non-kosong (maksimum masing-masing 128 dan 1024 karakter). Kegagalan kredensial/akun nonaktif selalu respons yang sama.
-- Sesi memakai token acak minimal 256 bit; hanya SHA-256 token disimpan dalam proses server (Map), bukan token mentah/cookie di database/log. TTL 8 jam sejak login, dibersihkan saat logout/kedaluwarsa. Maksimum 10.000 sesi global; entri kedaluwarsa dibersihkan lalu entri tertua dihapus saat kapasitas penuh. Tidak ada klaim persistensi sesi setelah restart.
-- Cookie `campusasset_session`: `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age=28800`; `Secure` hanya bila `NODE_ENV=production`. Logout meng-expire-kan cookie dan selalu idempoten.
-- Endpoint login dibatasi per kombinasi IP + username: 5 kegagalan dalam window 10 menit menyebabkan penolakan sampai window berakhir. Kegagalan malformed body ikut dihitung bila username valid; login sukses mereset counter kombinasi tersebut. State hanya in-memory dan dibatasi/cleanup agar tidak tumbuh tanpa batas. Respons limit tidak membocorkan akun.
-- Endpoint API yang memakai cookie menerima hanya `application/json` untuk request ber-body. Origin browser yang ada dan berbeda dari host request ditolak untuk login/logout. Tidak ada CORS lintas origin.
-- Response/log tidak memuat password, hash, token sesi, atau stack trace. Query memakai prepared statement. Log error hanya memakai nama/kode generik, tidak `error.message` dari parser atau body request. Respons login/session memakai `Cache-Control: no-store`.
-- Redirect UI dilakukan JavaScript ke `/dashboard.html` setelah login sukses; API tetap JSON dan tidak meneruskan URL redirect dari client. Dashboard menyebut peran aktual dari server. Halaman login/dashboard tidak membocorkan akun sebelum autentikasi.
+## 2. Matriks otorisasi
 
-## 3. Kontrak API
+Sumber kebenaran peran adalah baris `users` aktif yang dibaca ulang oleh `resolveSession` pada setiap request. Jangan percaya role/unit/user dari body, query, header khusus, cookie selain token sesi, atau JavaScript client.
 
-Semua error JSON: `{ "error": { "code": "STRING", "message": "STRING" } }`.
+| Resource/aksi | UNIT_PEMINJAM | STAFF_LAPANGAN | SUPERVISOR_SARPRAS | SUPER_ADMIN |
+|---|---:|---:|---:|---:|
+| Login, baca sesi sendiri, logout | Ya | Ya | Ya | Ya |
+| Dashboard umum | Ya | Ya | Ya | Ya |
+| `GET /api/admin/users` | Tidak | Tidak | Tidak | Ya |
+| `GET /admin.html` | Tidak | Tidak | Tidak | Ya |
+| `POST /api/loans/:loanId/decision` | Tidak | Ya* | Ya* | Tidak |
+| Health check dan halaman publik | Ya, tanpa login | Ya | Ya | Ya |
 
-### POST /api/auth/login
+`*` hanya izin pada lapisan role. US-09 wajib menambahkan pemeriksaan penanggung jawab setiap aset, status pengajuan, validasi keputusan/alasan, transaksi, dan audit. US-02 tidak mengimplementasikan route keputusan yang belum ada.
 
-Body `{ "username": string, "password": string }`.
+Perubahan role/nonaktif pada database berlaku pada request berikutnya tanpa login ulang. Sesi tidak menyimpan salinan role sebagai otoritas. UI boleh menyembunyikan tautan, tetapi tidak pernah menjadi pengganti pemeriksaan server.
 
-- `200`: `{ "user": { "username", "displayName", "role", "unitId" } }` + Set-Cookie sesi. `unitId` null untuk admin.
-- `400` `VALIDATION_ERROR`: format body/field salah.
-- `401` `INVALID_CREDENTIALS`: `Username atau kata sandi salah.` untuk username/password salah dan akun nonaktif.
-- `413` `VALIDATION_ERROR`: body melebihi 16 KiB.
-- `429` `LOGIN_RATE_LIMITED`: `Terlalu banyak percobaan login. Coba lagi nanti.` + `Retry-After` detik.
-- `403` `ORIGIN_NOT_ALLOWED` untuk Origin berbeda; `415` `UNSUPPORTED_MEDIA_TYPE` bila Content-Type bukan JSON.
+## 3. Middleware dan respons keamanan
 
-### GET /api/auth/session
+- Ekspor factory/middleware dari modul auth yang sudah ada atau modul RBAC kecil; gunakan kembali `auth.resolveSession`. Jangan menduplikasi parsing cookie atau query pengguna.
+- `requireAuthentication`: tanpa sesi aktif menghasilkan `401 AUTHENTICATION_REQUIRED`, pesan `Silakan login terlebih dahulu.`
+- `requireRole(...roles)`: memastikan sesi lalu mengizinkan hanya role yang disebut. Role salah menghasilkan `403 FORBIDDEN`, pesan `Anda tidak memiliki akses ke fitur ini.`
+- Middleware hanya memanggil handler setelah role sah. Tol akses mengembalikan envelope error yang sama dengan US-01, tidak membocorkan data resource, dan tidak menjalankan perubahan database.
+- Semua respons terautentikasi/ditolak pada route protected memakai `Cache-Control: no-store`. Jangan mengembalikan password hash, email, token, role akun lain, atau stack trace.
+- Route domain berikutnya harus memasang guard sedekat mungkin dengan definisi route sehingga tidak bergantung pada urutan UI. Berikan unit/integration test yang membuktikan handler terproteksi tidak dipanggil untuk role salah.
+- Penolakan konsisten untuk GET, POST, dan method lain yang didefinisikan pada route protected; method yang tidak tersedia mengikuti 404/405 standar tanpa membocorkan data.
 
-- Tanpa sesi: `200` `{ "authenticated": false }` (tanpa detail akun).
-- Dengan sesi valid: `200` `{ "authenticated": true, "user": { "username", "displayName", "role", "unitId" } }`.
+## 4. Kontrak US-02
 
-### POST /api/auth/logout
+### GET / dan /index.html
 
-- `200` `{ "loggedOut": true }` dan cookie dihapus, baik sesi ada, tidak ada, maupun tidak valid.
-- `403`/`415` memakai aturan origin/media yang sama bila request mencoba mengirim body.
+- Request tanpa sesi valid: `302` ke `/login.html`.
+- Request dengan sesi aktif: `302` ke `/dashboard.html`.
+- Redirect dilakukan server tanpa menunggu JavaScript. Gunakan `auth.resolveSession` yang sama; akun nonaktif/kedaluwarsa dianggap anonymous.
+- Jangan menambahkan data akun pada respons redirect.
 
-Route lain tetap kompatibel dengan US-00; tidak mengimplementasikan proteksi RBAC domain pada story ini.
+### GET /api/admin/users
 
-## 4. UI
+Hanya `SUPER_ADMIN`. Mengembalikan `200`:
 
-- `/` tetap halaman status, menambah tautan jelas ke `/login.html`.
-- `/login.html`: satu `h1` CampusAsset, label simulasi, form dengan label terhubung, `autocomplete=username/current-password`, tombol submit, status/error `role=alert`/live region, navigasi keyboard, dan tampilan responsif. JavaScript native mengirim fetch JSON, menangani kegagalan tanpa membawa password ke URL/localStorage, lalu `location.assign('/dashboard.html')` pada sukses.
-- `/dashboard.html`: hanya shell dan skrip native. Saat `GET session` belum login, alihkan ke login. Saat login tampilkan sapaan, display name, role yang dipetakan ke Bahasa Indonesia, unit bila ada, dan tombol logout. Logout kembali ke login. Tidak mempercayai data akun dari query/localStorage.
-- `/styles.css`, `/login.js`, `/dashboard.js` dipakai bersama dari folder pages yang sama; tanpa CDN/framework/build step.
+```json
+{
+  "users": [
+    {
+      "username": "admin.dummy",
+      "displayName": "Akun Dummy Admin",
+      "role": "SUPER_ADMIN",
+      "unitId": null,
+      "isActive": true
+    }
+  ]
+}
+```
 
-## 5. Acceptance criteria terukur
+- Urutkan berdasarkan `username` agar deterministik.
+- Field hanya `username`, `displayName`, `role`, `unitId`, `isActive`; tidak ada ID internal, email, password hash, timestamp, atau data unit lain.
+- Respons mencerminkan status aktif terkini; endpoint read-only dan tidak mengubah data.
+- Tanpa sesi `401 AUTHENTICATION_REQUIRED`; tiga role non-admin `403 FORBIDDEN`.
+- Semua variasi respons route ini memakai `Cache-Control: no-store`.
 
-1. Login keempat akun seed aktif berhasil, mendapat cookie sesi, dan UI mengarah ke dashboard dengan peran sesuai database.
-2. Password salah, username tidak ada, akun nonaktif, body invalid, dan akun valid masing-masing menghasilkan status/pesan sesuai kontrak; dua kasus kredensial gagal tidak membedakan username/password.
-3. Database tetap hanya memiliki hash scrypt dengan salt; verifikasi salah tidak menerima password plaintext/hash dan negative test membuktikan `timingSafeEqual` digunakan dengan aman.
-4. Session endpoint tidak membocorkan akun saat anonim; cookie valid mengembalikan pengguna yang benar; token acak/tampered/expired ditolak; logout menginvalidasi dan menghapus cookie.
-5. Cookie memiliki seluruh atribut §2; login dibatasi setelah lima kegagalan per IP+username; origin/media-type/body-limit ditegakkan.
-6. Semua file frontend tersedia langsung, label/input/live region/logout bekerja, dashboard tanpa sesi kembali ke login; tidak ada password/token di localStorage atau URL.
-7. Test existing tetap lulus; test baru mencakup happy path seluruh peran, kegagalan, sesi/cookie/logout, hash, rate limit/origin/validasi. `npm test`, `npm run lint` lulus.
-8. README menjelaskan prasyarat/instalasi Docker Desktop Windows (WSL2), macOS, Linux, perintah compose/reset/test/troubleshooting, akun dummy login, session in-memory dan batas development. `docker compose config` valid dan smoke Docker mencatat hasil aktual.
-9. Security review dan QA independen mencatat temuan serta hasil aktual; tidak ada high/critical finding terbuka saat handoff.
+### GET /admin.html
 
-## 6. Batas operasional
+- Tanpa sesi: `302` dengan `Location: /login.html`; body/data admin tidak dikirim.
+- Role non-admin: `403` HTML sederhana berbahasa Indonesia dengan tautan kembali ke `/dashboard.html`; tidak ada daftar/detail akun admin.
+- Admin: `200` HTML shell admin dari frontend. Data daftar akun hanya diambil kemudian dari `/api/admin/users`.
+- Semua respons route ini `Cache-Control: no-store`; `X-Content-Type-Options: nosniff` untuk HTML yang dihasilkan/ditolak server.
+- Guard dipasang sebelum `express.static`. Shell HTML disimpan di `frontend/src/private/admin.html`, **di luar** root public static, dan dikirim lewat handler hanya setelah role guard; `admin.js` dan CSS bersama boleh tetap publik selama tidak memuat data admin. Jangan mengandalkan redirect JavaScript atau pencocokan alias filesystem sebagai perlindungan.
+- Variasi encoded/dot-segment yang secara leksikal menuju `/admin.html` melewati guard dan handler privat yang sama. Short filename, alternate data stream, trailing suffix, atau path lain yang tidak cocok tidak dapat membuka shell melalui static karena file tersebut tidak ada di public root. Halaman login, dashboard, dan nested path publik mengikuti perilaku static seperti semula.
 
-In-memory session/rate limit cocok hanya untuk satu proses development dan hilang saat restart. Production memerlukan store bersama, proxy/rate-limit terdistribusi, HTTPS, secret/config hardening, serta RBAC lanjutan. Tidak ada data identitas nyata atau rahasia baru yang dicommit.
+### POST /api/loans/:loanId/decision
+
+Route keputusan belum memiliki handler bisnis pada US-02. Pasang authentication dan role guard pada batas `POST /api/loans/:loanId/decision` sekarang: tanpa sesi `401`; `UNIT_PEMINJAM`/`SUPER_ADMIN` `403 FORBIDDEN`; `STAFF_LAPANGAN`/`SUPERVISOR_SARPRAS` mendapat `404` standar aplikasi berupa `text/plain` dengan body `Not found`, tanpa membocorkan data pengajuan. US-09 menambahkan handler setelah guard yang sama, tanpa melemahkan guard. Tambahkan route probe ber-spy pada test untuk membuktikan role tidak sah tidak pernah mencapai handler.
+
+## 5. Perilaku UI sementara
+
+**Keputusan owner:** selama frontend masih HTML/CSS/JavaScript native, jangan melakukan redesign atau polishing visual tambahan karena tampilan akan diganti saat migrasi Vue. Pertahankan UI yang sudah ada; perubahan baru dibatasi pada fungsi, keamanan, dan koreksi defect nyata. Review akhir tidak menilai kesetaraan visual 403/login/dashboard/admin, polish CSS, screenshot desain, audit axe, zoom desktop literal, atau kompatibilitas browser di luar smoke yang tersedia.
+
+- `/` dan `/index.html`: redirect server sesuai sesi ke login/dashboard. Halaman login menjadi pintu masuk aplikasi tanpa klik tambahan.
+- Login dan dashboard mempertahankan label, autocomplete, identitas sesi, role/unit aktual, logout, serta loading/error/retry yang berfungsi. Tidak ada tautan root yang menimbulkan redirect loop, statistik palsu, atau kontrol fitur domain yang belum tersedia.
+- `/dashboard.html`: tautan `Kelola akun` hanya ditampilkan setelah sesi terverifikasi `SUPER_ADMIN`; role lain tidak mendapat tautan admin.
+- `/admin.html`: shell berbahasa Indonesia, `h1`, label simulasi, status/error live region, navigasi dashboard/logout. HTML awal tidak menyertakan daftar akun atau credential; shell tetap berada di folder privat.
+- JavaScript admin memvalidasi respons `/api/admin/users`, merender data dengan `textContent`, menangani `401/403` dan error jaringan tanpa menyisakan data lama, serta menyediakan empty state. Tabel read-only menampilkan field publik kontrak; data akun tidak disimpan di localStorage/URL.
+- Bukti browser Chrome/Edge yang sudah dijalankan menjadi baseline fungsional. Perubahan CSS/aksesibilitas tambahan dan perluasan matrix visual/browser ditunda hingga frontend Vue, kecuali diperlukan untuk memperbaiki bug fungsional atau keamanan.
+
+## 6. Acceptance criteria terukur
+
+1. Anonymous dan ketiga role non-admin yang mengakses `/admin.html` langsung masing-masing mendapat redirect login atau `403`; body tidak memuat data admin. Admin mendapat shell dan dapat memuat daftar akun melalui API.
+2. `/api/admin/users` hanya dapat diakses admin; semua role salah mendapat `403` dan anonymous `401`. Body sukses tepat memiliki field publik yang ditetapkan, terurut, dan tidak mengandung rahasia.
+3. Matrix test keempat role + anonymous membuktikan otorisasi server konsisten. Spy membuktikan handler/side-effect protected tidak berjalan untuk role tidak sah; role staff/supervisor dapat melewati role guard pada probe keputusan sedangkan peminjam/admin tidak.
+4. Role pengguna yang diubah setelah login langsung mengubah hasil request berikutnya; akun nonaktif ditolak. Klaim role pada body/query/header tidak dapat meningkatkan akses.
+5. Dashboard hanya menampilkan navigasi admin untuk admin; respons `401/403` admin UI ditangani konsisten dan tanpa menyimpan data akun di localStorage/URL. Login sukses seluruh role masuk dashboard dengan identitas/role/unit aktual.
+6. Root tanpa sesi langsung redirect server ke login dan root dengan sesi ke dashboard. Login seluruh role menampilkan identitas/role/unit aktual; admin hanya untuk admin, navigasi admin sesuai role, dan 401/403/error/logout berfungsi tanpa kebocoran data. Protected API/page memakai `no-store`; error memakai pesan dan envelope kontrak. Bukti browser Chrome/Edge yang sudah ada menjadi baseline; **polish visual native, matrix mobile/zoom/aksesibilitas tambahan, dan perluasan browser ditunda sampai Vue sesuai keputusan owner**. Regresi auth US-01, static asset, health, dan 404 tetap lulus.
+7. `npm test` dan `npm run lint` lulus, termasuk negative test untuk setiap role dan pemeriksaan tidak ada kebocoran data.
+8. README tetap panduan pengguna ringkas: setup, penggunaan, akun dummy, reset, troubleshooting, ringkasan arsitektur monolitik, dan tautan ke dokumen teknis. `docs/architecture.md` memuat stack aktual, batas migrasi Vue/PostgreSQL, struktur request/auth/RBAC/data, dan detail teknis tanpa duplikasi README. Docker smoke dilakukan dengan data sintetis tanpa menghapus volume yang masih diperlukan.
+9. Security reviewer dan QA independen mencatat hasil aktual; tidak ada high/critical terbuka. Tiga AC issue #16 dipetakan eksplisit ke bukti HTTP/browser.
+
+## 7. Batas operasional
+
+Guard role bukan pengganti resource ownership. Ketika US-09 mengimplementasikan keputusan, staff/supervisor yang lolos role guard belum otomatis boleh memutuskan semua pengajuan. Store sesi tetap in-memory untuk satu proses development; production membutuhkan session store bersama dan HTTPS sebagaimana US-01.

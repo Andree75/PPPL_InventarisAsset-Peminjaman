@@ -40,14 +40,18 @@ test('GET /api/health reports a real database query', async () => {
   });
 });
 
-test('GET / serves the placeholder page', async () => {
+test('root redirects anonymous GET/HEAD requests to login and rejects POST', async () => {
   await withServer(healthyDatabase(), async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/`);
-    const html = await response.text();
-    assert.equal(response.status, 200);
-    assert.match(response.headers.get('content-type'), /text\/html/);
-    assert.match(html, /<html lang="id">/);
-    assert.match(html, /<h1>CampusAsset<\/h1>/);
+    for (const path of ['/', '/index.html']) {
+      for (const method of ['GET', 'HEAD']) {
+        const response = await fetch(`${baseUrl}${path}`, { method, redirect: 'manual' });
+        assert.equal(response.status, 302);
+        assert.equal(response.headers.get('location'), '/login.html');
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        if (method === 'GET') assert.match(await response.text(), /\/login\.html/);
+      }
+    }
+    assert.equal((await fetch(baseUrl, { method: 'POST' })).status, 404);
   });
 });
 

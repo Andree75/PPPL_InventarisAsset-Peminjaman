@@ -8,29 +8,49 @@
     <script src="./dashboard.js" defer></script>
   </head>
   <body>
-    <main>
-      <h1>CampusAsset</h1>
-      <p class="simulation-label">
-        <strong>Simulasi pendidikan:</strong> Aplikasi ini bukan sistem resmi UISI.
-      </p>
+    <a class="skip-link" href="#main-content">Lewati ke konten utama</a>
+    <header class="app-header">
+      <div class="header-inner">
+        <div>
+          <p class="brand">CampusAsset</p>
+          <p class="simulation-label">Simulasi pendidikan · Bukan sistem resmi UISI</p>
+        </div>
+        <nav class="app-nav" aria-label="Navigasi utama">
+          <a href="/dashboard.html" aria-current="page">Dashboard</a>
+          <a id="admin-link" href="/admin.html" hidden>Kelola akun</a>
+        </nav>
+        <button id="logout-button" class="button-secondary" type="button">Keluar</button>
+      </div>
+    </header>
+    <main id="main-content" class="app-main" tabindex="-1">
+      <div class="page-heading">
+        <p class="eyebrow">Ringkasan akun</p>
+        <h1 tabindex="-1">Dashboard</h1>
+        <p id="greeting" class="lead"></p>
+      </div>
       <p id="session-status" class="status" role="status" aria-live="polite" aria-atomic="true">Memeriksa sesi…</p>
       <button id="retry-button" type="button" hidden>Coba lagi</button>
-      <section id="account" class="panel" aria-labelledby="account-heading" hidden>
-        <h2 id="account-heading">Dashboard</h2>
-        <p id="greeting"></p>
-        <dl>
-          <dt>Nama</dt>
-          <dd id="display-name"></dd>
-          <dt>Peran</dt>
-          <dd id="role"></dd>
-          <div id="unit-row" hidden>
-            <dt>Unit</dt>
-            <dd id="unit"></dd>
-          </div>
-        </dl>
-        <button id="logout-button" type="button">Keluar</button>
-      </section>
-      <p><a href="./">Kembali ke halaman utama</a></p>
+      <div id="account" class="dashboard-grid" hidden>
+        <section class="panel" aria-labelledby="profile-heading">
+          <h2 id="profile-heading">Profil Anda</h2>
+          <dl class="profile-list">
+            <div><dt>Nama</dt><dd id="display-name"></dd></div>
+            <div><dt>Peran</dt><dd id="role"></dd></div>
+            <div id="unit-row" hidden><dt>Unit</dt><dd id="unit"></dd></div>
+          </dl>
+        </section>
+        <section id="admin-feature" class="panel feature-panel" aria-labelledby="admin-feature-heading" hidden>
+          <p class="eyebrow">Administrasi</p>
+          <h2 id="admin-feature-heading">Kelola akun</h2>
+          <p>Lihat akun, peran, unit, dan status aktif pengguna.</p>
+          <a class="button-link" href="/admin.html">Buka kelola akun</a>
+        </section>
+        <section id="future-feature" class="panel feature-panel" aria-labelledby="future-feature-heading" hidden>
+          <p class="eyebrow">Fitur peran Anda</p>
+          <h2 id="future-feature-heading">Segera tersedia</h2>
+          <p>Fitur inventaris dan peminjaman akan tersedia pada story berikutnya.</p>
+        </section>
+      </div>
     </main>
   </body>
 </html>

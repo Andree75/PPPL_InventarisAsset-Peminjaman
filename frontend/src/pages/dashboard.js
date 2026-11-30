@@ -11,12 +11,20 @@ const sessionStatus = document.querySelector('#session-status');
 const account = document.querySelector('#account');
 const logoutButton = document.querySelector('#logout-button');
 const retryButton = document.querySelector('#retry-button');
+const adminLinks = document.querySelectorAll('#admin-link, #admin-feature');
+const futureFeature = document.querySelector('#future-feature');
+const mainHeading = document.querySelector('h1');
 
-async function loadSession() {
+async function loadSession(focusHeading = false) {
+  if (retryButton.disabled) return;
+
   sessionStatus.hidden = false;
   sessionStatus.textContent = 'Memeriksa sesi…';
+  retryButton.disabled = true;
   retryButton.hidden = true;
   account.hidden = true;
+  for (const link of adminLinks) link.hidden = true;
+  futureFeature.hidden = true;
 
   try {
     const response = await fetch('/api/auth/session', {
@@ -24,6 +32,10 @@ async function loadSession() {
       redirect: 'error',
       headers: { Accept: 'application/json' },
     });
+    if (response.status === 401) {
+      window.location.replace('/login.html');
+      return;
+    }
     if (!response.ok) throw new Error('Session check failed');
 
     const session = await response.json();
@@ -32,8 +44,11 @@ async function loadSession() {
       return;
     }
 
+    if (session.authenticated !== true || !session.user || typeof session.user !== 'object') {
+      throw new Error('Invalid session');
+    }
     const { displayName, role, unitId } = session.user;
-    if (session.authenticated !== true || typeof displayName !== 'string'
+    if (typeof displayName !== 'string'
       || !Object.hasOwn(roleNames, role) || (typeof unitId !== 'string' && unitId !== null)) {
       throw new Error('Invalid session');
     }
@@ -43,11 +58,15 @@ async function loadSession() {
     document.querySelector('#role').textContent = roleNames[role];
     document.querySelector('#unit-row').hidden = !unitId;
     document.querySelector('#unit').textContent = unitId || '';
+    for (const link of adminLinks) link.hidden = role !== 'SUPER_ADMIN';
+    futureFeature.hidden = role === 'SUPER_ADMIN';
     sessionStatus.textContent = 'Sesi aktif.';
     sessionStatus.hidden = true;
     account.hidden = false;
+    if (focusHeading) mainHeading.focus();
   } catch {
     sessionStatus.textContent = 'Sesi tidak dapat diperiksa. Silakan coba lagi.';
+    retryButton.disabled = false;
     retryButton.hidden = false;
     retryButton.focus();
   }
@@ -79,5 +98,5 @@ logoutButton.addEventListener('click', async () => {
   }
 });
 
-retryButton.addEventListener('click', loadSession);
+retryButton.addEventListener('click', () => loadSession(true));
 loadSession();

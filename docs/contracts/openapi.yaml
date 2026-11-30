@@ -1,19 +1,27 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.2.0
-  description: Kontrak US-00 dan autentikasi US-01; sesi disimpan in-memory untuk development satu proses.
+  version: 0.3.0
+  description: Kontrak US-00, autentikasi US-01, dan otorisasi US-02; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
-      summary: Halaman utama dengan tautan login
+      summary: Pintu masuk aplikasi berdasarkan sesi
       responses:
-        "200":
-          description: Halaman CampusAsset
-          content:
-            text/html:
-              schema:
-                type: string
+        "302":
+          description: Anonymous menuju login; pengguna aktif menuju dashboard
+          headers:
+            Location:
+              schema: { type: string, enum: [/login.html, /dashboard.html] }
+  /index.html:
+    get:
+      summary: Alias pintu masuk aplikasi berdasarkan sesi
+      responses:
+        "302":
+          description: Anonymous menuju login; pengguna aktif menuju dashboard
+          headers:
+            Location:
+              schema: { type: string, enum: [/login.html, /dashboard.html] }
   /api/health:
     get:
       summary: Status aplikasi dan database
@@ -34,6 +42,65 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthError'
+  /admin.html:
+    get:
+      summary: Shell admin yang dilindungi server sebelum static file disajikan
+      responses:
+        "200":
+          description: Shell admin tanpa data akun awal untuk SUPER_ADMIN
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            text/html:
+              schema: { type: string }
+        "302":
+          description: Anonymous dialihkan ke halaman login tanpa data admin
+          headers:
+            Location:
+              schema: { type: string, const: /login.html }
+        "403":
+          description: Role non-admin ditolak tanpa shell atau data admin
+          content:
+            text/html:
+              schema: { type: string }
+  /api/admin/users:
+    get:
+      summary: Ringkasan publik akun untuk Super Admin; read-only
+      responses:
+        "200":
+          description: Daftar akun terurut berdasarkan username
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users]
+                properties:
+                  users:
+                    type: array
+                    items: { $ref: '#/components/schemas/AdminUserSummary' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+  /api/loans/{loanId}/decision:
+    post:
+      summary: Batas integrasi US-09; route belum disediakan US-02
+      description: Middleware US-02 menolak anonymous, UNIT_PEMINJAM, dan SUPER_ADMIN sebelum handler. STAFF_LAPANGAN/SUPERVISOR_SARPRAS melewati role guard tetapi pada US-02 mendapat 404 karena handler bisnis belum tersedia; US-09 menambahkan resource ownership dan handler setelah guard yang sama.
+      parameters:
+        - name: loanId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404":
+          description: US-02 meneruskan staff/supervisor ke 404 standar karena handler bisnis belum tersedia; US-09 dapat mendokumentasikan resource tidak ditemukan secara terpisah
+          content:
+            text/plain:
+              schema: { type: string, example: Not found }
   /api/auth/login:
     post:
       summary: Login akun dummy aktif dan membuat cookie sesi
@@ -103,6 +170,18 @@ components:
           type: string
           enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
         unitId: { type: [string, 'null'] }
+    AdminUserSummary:
+      type: object
+      additionalProperties: false
+      required: [username, displayName, role, unitId, isActive]
+      properties:
+        username: { type: string }
+        displayName: { type: string }
+        role:
+          type: string
+          enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
+        unitId: { type: [string, 'null'] }
+        isActive: { type: boolean }
     LoginResponse:
       type: object
       required: [user]
@@ -142,6 +221,18 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { code: VALIDATION_ERROR, message: Username dan kata sandi wajib diisi. } }
+    AuthenticationRequired:
+      description: Sesi tidak ada, tidak valid, kedaluwarsa, atau akun nonaktif
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: AUTHENTICATION_REQUIRED, message: Silakan login terlebih dahulu. } }
+    Forbidden:
+      description: Peran pengguna tidak memiliki hak pada resource
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: FORBIDDEN, message: Anda tidak memiliki akses ke fitur ini. } }
     InvalidCredentials:
       description: Kredensial salah atau akun nonaktif; tidak membedakan keduanya
       content:
