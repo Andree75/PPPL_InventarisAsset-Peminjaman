@@ -15,7 +15,7 @@
       </p>
       <section class="panel" aria-labelledby="login-heading">
         <h2 id="login-heading">Masuk ke akun Anda</h2>
-        <form id="login-form">
+        <form id="login-form" method="post" action="/api/auth/login">
           <div class="field">
             <label for="username">Username</label>
             <input id="username" name="username" type="text" autocomplete="username" maxlength="128" required autofocus>

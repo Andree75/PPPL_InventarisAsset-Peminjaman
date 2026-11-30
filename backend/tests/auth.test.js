@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import express from 'express';
 import { after, test } from 'node:test';
-import { createApp } from '../src/app.js';
-import { COOKIE_NAME } from '../src/auth/routes.js';
+import { COOKIE_NAME, createAuthRouter } from '../src/auth/routes.js';
 import { openDatabase } from '../src/db/index.js';
 import { migrate } from '../src/db/migrate.js';
 import { seed } from '../src/db/seed.js';
+import { chunkedPost } from './chunked.js';
 
 const PASSWORD = 'CampusAsset!2026';
 const dataDir = mkdtempSync(join(tmpdir(), 'campusasset-auth-'));
@@ -21,13 +24,18 @@ function openTestDatabase() {
   return db;
 }
 
+// The real app, or just the auth router when a test needs its limiter state.
 async function withServer(run, options = {}) {
   const db = openTestDatabase();
-  const server = createApp(db, options).listen(0, '127.0.0.1');
+  const auth = createAuthRouter(db, { secureCookie: options.nodeEnv === 'production' });
+  const app = express();
+  app.disable('x-powered-by');
+  app.use('/api/auth', auth.router);
+  const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   try {
-    await run({ baseUrl, db });
+    await run({ baseUrl, db, limiter: auth.limiter });
   } finally {
     server.close();
     await once(server, 'close');
@@ -106,6 +114,107 @@ test('auth responses are not cacheable', async () => {
   });
 });
 
+test('chunked requests without Content-Length still get the media-type check', async () => {
+  await withServer(async ({ baseUrl }) => {
+    const textPlain = await chunkedPost(baseUrl, '/api/auth/login', `{"username":"staff.dummy","password":"${PASSWORD}"}`, 'text/plain');
+    assert.equal(textPlain.status, 415);
+    assert.equal(JSON.parse(textPlain.body).error.code, 'UNSUPPORTED_MEDIA_TYPE');
+
+    const json = await chunkedPost(baseUrl, '/api/auth/login', JSON.stringify({ username: 'staff.dummy', password: PASSWORD }));
+    assert.equal(json.status, 200);
+    assert.match(json.headers['set-cookie'][0], new RegExp(`^${COOKIE_NAME}=[0-9a-f]{64};`));
+
+    const malformedChunked = await chunkedPost(baseUrl, '/api/auth/login', '{"username":"admin.dummy","password":"x"');
+    assert.equal(malformedChunked.status, 400);
+
+    // Logout without a body (fetch sends Content-Length: 0) and chunked empty bodies stay 200.
+    const emptyLogout = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' });
+    assert.equal(emptyLogout.status, 200);
+    const chunkedLogout = await chunkedPost(baseUrl, '/api/auth/logout', '');
+    assert.equal(chunkedLogout.status, 200);
+  });
+});
+
+test('malformed login bodies count toward the limit and then return 429', async () => {
+  await withServer(async ({ baseUrl }) => {
+    const malformed = [
+      '{"username":"staff.dummy","password":',
+      '{"username":"staff.dummy","password":"x"',
+      `{"username":"staff.dummy","password":"${'x'.repeat(17000)}"}`,
+      '{"username":"staff.dummy"}',
+      '{"username":"staff.dummy","password":"x","extra":1}',
+    ];
+    const expected = [400, 400, 413, 400, 400];
+    for (const [index, body] of malformed.entries()) {
+      const response = await postLogin(baseUrl, body);
+      assert.equal(response.status, expected[index], body.slice(0, 40));
+    }
+
+    const blocked = await postLogin(baseUrl, { username: 'staff.dummy', password: PASSWORD });
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get('retry-after')) >= 1);
+
+    // Still blocked for another malformed request with the same username.
+    const stillBlocked = await postLogin(baseUrl, '{"username":"staff.dummy","password":');
+    assert.equal(stillBlocked.status, 429);
+    assert.ok(Number(stillBlocked.headers.get('retry-after')) >= 1);
+
+    // A different username is unaffected.
+    assert.equal((await postLogin(baseUrl, { username: 'admin.dummy', password: PASSWORD })).status, 200);
+  });
+});
+
+test('malformed JSON with a non-JSON content type is blocked once the limit is reached', async () => {
+  await withServer(async ({ baseUrl, limiter }) => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await chunkedPost(baseUrl, '/api/auth/login', '{"username":"supervisor.dummy","password":"x"', 'text/plain');
+      assert.equal(response.status, 415);
+      if (attempt === 4) assert.equal(limiter.size, 1);
+    }
+    const blocked = await chunkedPost(baseUrl, '/api/auth/login', '{"username":"supervisor.dummy","password":"x"', 'text/plain');
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers['retry-after']) >= 1);
+  });
+});
+
+test('usernames that are absent or invalid never create a limiter key', async () => {
+  await withServer(async ({ baseUrl, limiter }) => {
+    const bodies = [
+      // Usernames too long for the 2024-byte raw prefix are not recoverable, so these stay uncounted.
+      `{"username":"${'a'.repeat(3000)}","password":"x"`,
+      '{"password":"x"}',
+      '{"username":1,"password":"x"}',
+      '{"username":null,"password":"x"}',
+      '[]',
+      'not json at all',
+      // Duplicate keys are parsed as the last value, so the first one must not be used.
+      '{"username":"staff.dummy","username":{"nested":true}}',
+    ];
+    for (const body of bodies) {
+      const response = await postLogin(baseUrl, body);
+      assert.equal(response.status, 400, body.slice(0, 60));
+    }
+    assert.equal(limiter.size, 0);
+
+    // The unparseable-but-extractable case still counts, proving extraction itself works.
+    await postLogin(baseUrl, '{"username":"staff.dummy","password":');
+    assert.equal(limiter.size, 1);
+  });
+});
+
+test('a burst of concurrent malformed attempts cannot slip past the limit', async () => {
+  await withServer(async ({ baseUrl }) => {
+    const responses = await Promise.all(
+      Array.from({ length: 8 }, () => postLogin(baseUrl, '{"username":"concurrent.dummy","password":')),
+    );
+    const statuses = responses.map((response) => response.status).sort();
+    assert.deepEqual(statuses, [400, 400, 400, 400, 400, 429, 429, 429]);
+    for (const response of responses.filter((item) => item.status === 429)) {
+      assert.ok(Number(response.headers.get('retry-after')) >= 1);
+    }
+  });
+});
+
 test('malformed JSON is not logged with its content', async (t) => {
   const errors = [];
   t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
@@ -172,23 +281,24 @@ test('a corrupted password hash is rejected instead of authenticating', async ()
 
 test('invalid bodies return 400 VALIDATION_ERROR', async () => {
   await withServer(async ({ baseUrl }) => {
+    // Each case uses a distinct username so the shared IP+username limit does not turn later cases into 429.
     const bodies = [
       'null',
       '[]',
       '"string"',
       '42',
-      '{"username":"staff.dummy"}',
+      '{"username":"missing.password"}',
       '{"password":"x"}',
       '{"username":"","password":"x"}',
-      '{"username":"staff.dummy","password":""}',
+      '{"username":"empty.password","password":""}',
       '{"username":1,"password":"x"}',
-      '{"username":"staff.dummy","password":{"a":1}}',
+      '{"username":"typed.user","password":{"a":1}}',
       `{"username":"${'a'.repeat(129)}","password":"x"}`,
-      `{"username":"staff.dummy","password":"${'a'.repeat(1025)}"}`,
+      `{"username":"long.password","password":"${'a'.repeat(1025)}"}`,
       // additionalProperties: false in the contract, including keys that would look like privilege escalation.
-      '{"username":"staff.dummy","password":"x","role":"SUPER_ADMIN"}',
-      '{"username":"staff.dummy","password":"CampusAsset!2026","unitId":"unit-feb"}',
-      '{"username":"staff.dummy","password":"x","__proto__":{"polluted":true}}',
+      '{"username":"extra.role","password":"x","role":"SUPER_ADMIN"}',
+      '{"username":"extra.unit","password":"CampusAsset!2026","unitId":"unit-feb"}',
+      '{"username":"proto.user","password":"x","__proto__":{"polluted":true}}',
       'not json',
     ];
     for (const body of bodies) {
@@ -223,8 +333,61 @@ test('non-JSON content types are rejected with 415', async () => {
 test('bodies over 16 KiB are rejected', async () => {
   await withServer(async ({ baseUrl }) => {
     const response = await postLogin(baseUrl, { username: 'staff.dummy', password: 'a'.repeat(17000) });
-    assert.ok([400, 413].includes(response.status), `got ${response.status}`);
+    assert.equal(response.status, 413);
     assert.equal((await response.json()).error.code, 'VALIDATION_ERROR');
+  });
+});
+
+test('logout keeps the JSON body checks and stays out of the rate limiter', async () => {
+  await withServer(async ({ baseUrl, limiter }) => {
+    const post = (body, headers = {}) => fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body,
+    });
+
+    const malformed = await post('{"username":"staff.dummy","password":');
+    assert.equal(malformed.status, 400);
+    assert.equal((await malformed.json()).error.code, 'VALIDATION_ERROR');
+
+    const oversize = await post(JSON.stringify({ username: 'staff.dummy', padding: 'a'.repeat(17000) }));
+    assert.equal(oversize.status, 413);
+    assert.equal((await oversize.json()).error.code, 'VALIDATION_ERROR');
+
+    const wrongType = await post('{"a":1}', { 'content-type': 'text/plain' });
+    assert.equal(wrongType.status, 415);
+    assert.equal((await wrongType.json()).error.code, 'UNSUPPORTED_MEDIA_TYPE');
+
+    // Bodyless (fetch sends Content-Length: 0) and chunked empty bodies are still idempotent 200s.
+    assert.equal((await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' })).status, 200);
+    assert.equal((await chunkedPost(baseUrl, '/api/auth/logout', '')).status, 200);
+    assert.equal((await chunkedPost(baseUrl, '/api/auth/logout', '{"a":1}')).status, 200);
+
+    // Well past the login limit, none of it may touch the limiter.
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      assert.equal((await post('{"username":"staff.dummy","password":')).status, 400);
+    }
+    assert.equal(limiter.size, 0);
+  });
+});
+
+test('a non-JSON body that never finishes is dropped, not recorded', async () => {
+  await withServer(async ({ baseUrl, limiter }) => {
+    const { port } = new URL(baseUrl);
+    const socket = net.connect(port, '127.0.0.1');
+    const closed = new Promise((resolve) => socket.once('close', resolve));
+    let received = '';
+    socket.on('data', (chunk) => { received += chunk; });
+    await once(socket, 'connect');
+    // Headers and a body that stops short of Content-Length, then vanish: the request never ends.
+    socket.write('POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 1000\r\n\r\n{"username":"aborted.dummy"');
+    await delay(50);
+    socket.destroy();
+    await closed;
+
+    // No answer reached the client and the partial username was never counted.
+    assert.equal(received, '');
+    assert.equal(limiter.size, 0);
   });
 });
 
