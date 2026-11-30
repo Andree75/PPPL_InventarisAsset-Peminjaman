@@ -1,8 +1,10 @@
 # CampusAsset
 
-CampusAsset adalah aplikasi web simulasi untuk mencoba login dan melihat dashboard berdasarkan peran pengguna.
+CampusAsset adalah aplikasi web untuk mengelola siklus hidup aset kampus—registrasi, penempatan, mutasi, peminjaman, pemeliharaan, hingga penghapusan—dengan jejak audit lengkap dan akses berbasis peran. Aplikasi ini menyatukan data aset dengan aturan status yang tegas, peminjaman bebas bentrok, dan riwayat mutasi yang dapat ditelusuri.
 
-> **Simulasi pendidikan:** seluruh akun dan data bersifat fiktif. Aplikasi ini bukan sistem resmi UISI dan tidak menggunakan data pengguna nyata.
+Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login dan dashboard berbasis peran dengan akun dummy, serta mengelola data simulasi.
+
+> **Simulasi pendidikan:** seluruh akun dan data bersifat fiktif serta tidak menggunakan data pengguna nyata. Peran dan alur dalam aplikasi merupakan simulasi, bukan representasi struktur atau SOP UISI.
 
 ## Prasyarat
 
