@@ -1,12 +1,12 @@
 openapi: 3.1.0
 info:
-  title: CampusAsset Foundation API
-  version: 0.1.0
-  description: Kontrak awal US-00; endpoint domain ditambahkan oleh story berikutnya melalui persetujuan tech-lead.
+  title: CampusAsset API
+  version: 0.2.0
+  description: Kontrak US-00 dan autentikasi US-01; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
-      summary: Halaman utama placeholder
+      summary: Halaman utama dengan tautan login
       responses:
         "200":
           description: Halaman CampusAsset
@@ -26,23 +26,150 @@ paths:
                 type: object
                 required: [status, database]
                 properties:
-                  status:
-                    type: string
-                    const: ok
-                  database:
-                    type: string
-                    const: ok
+                  status: { type: string, const: ok }
+                  database: { type: string, const: ok }
         "503":
           description: Database tidak dapat diquery
           content:
             application/json:
               schema:
+                $ref: '#/components/schemas/HealthError'
+  /api/auth/login:
+    post:
+      summary: Login akun dummy aktif dan membuat cookie sesi
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username: { type: string, minLength: 1, maxLength: 128 }
+                password: { type: string, minLength: 1, maxLength: 1024, format: password }
+      responses:
+        "200":
+          description: Login berhasil dan cookie campusasset_session diterbitkan
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+              example: campusasset_session=<random>; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/InvalidCredentials' }
+        "403": { $ref: '#/components/responses/OriginNotAllowed' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+        "429": { $ref: '#/components/responses/RateLimited' }
+  /api/auth/session:
+    get:
+      summary: Membaca status dan identitas sesi saat ini
+      responses:
+        "200":
+          description: Status anonim atau pengguna yang sedang login
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/AnonymousSession'
+                  - $ref: '#/components/schemas/AuthenticatedSession'
+  /api/auth/logout:
+    post:
+      summary: Mengakhiri sesi dan menghapus cookie; idempoten
+      responses:
+        "200":
+          description: Sesi diakhiri bila ada
+          content:
+            application/json:
+              schema:
                 type: object
-                required: [status, database]
+                required: [loggedOut]
                 properties:
-                  status:
-                    type: string
-                    const: error
-                  database:
-                    type: string
-                    const: error
+                  loggedOut: { type: boolean, const: true }
+        "403": { $ref: '#/components/responses/OriginNotAllowed' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+components:
+  schemas:
+    User:
+      type: object
+      required: [username, displayName, role, unitId]
+      properties:
+        username: { type: string }
+        displayName: { type: string }
+        role:
+          type: string
+          enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
+        unitId: { type: [string, 'null'] }
+    LoginResponse:
+      type: object
+      required: [user]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+    AnonymousSession:
+      type: object
+      required: [authenticated]
+      properties:
+        authenticated: { type: boolean, const: false }
+    AuthenticatedSession:
+      type: object
+      required: [authenticated, user]
+      properties:
+        authenticated: { type: boolean, const: true }
+        user: { $ref: '#/components/schemas/User' }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+    HealthError:
+      type: object
+      required: [status, database]
+      properties:
+        status: { type: string, const: error }
+        database: { type: string, const: error }
+  responses:
+    ValidationError:
+      description: Body/field tidak valid
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: VALIDATION_ERROR, message: Username dan kata sandi wajib diisi. } }
+    InvalidCredentials:
+      description: Kredensial salah atau akun nonaktif; tidak membedakan keduanya
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: INVALID_CREDENTIALS, message: Username atau kata sandi salah. } }
+    OriginNotAllowed:
+      description: Origin browser berbeda dari host
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    BodyTooLarge:
+      description: Body JSON melebihi batas 16 KiB
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: VALIDATION_ERROR, message: Body request tidak valid. } }
+    UnsupportedMediaType:
+      description: Request ber-body harus application/json
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Lebih dari lima kegagalan dalam sepuluh menit untuk IP + username
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: LOGIN_RATE_LIMITED, message: Terlalu banyak percobaan login. Coba lagi nanti. } }

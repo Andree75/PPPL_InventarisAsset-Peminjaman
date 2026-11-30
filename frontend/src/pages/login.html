@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Masuk — CampusAsset</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./login.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>CampusAsset</h1>
+      <p class="simulation-label">
+        <strong>Simulasi pendidikan:</strong> Gunakan akun dummy. Aplikasi ini bukan sistem resmi UISI.
+      </p>
+      <section class="panel" aria-labelledby="login-heading">
+        <h2 id="login-heading">Masuk ke akun Anda</h2>
+        <form id="login-form" method="post" action="/api/auth/login">
+          <div class="field">
+            <label for="username">Username</label>
+            <input id="username" name="username" type="text" autocomplete="username" maxlength="128" required autofocus>
+          </div>
+          <div class="field">
+            <label for="password">Kata sandi</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+          </div>
+          <p id="form-status" class="status" role="alert" aria-live="assertive" aria-atomic="true"></p>
+          <button id="login-button" type="submit">Masuk</button>
+        </form>
+      </section>
+      <p><a href="./">Kembali ke halaman utama</a></p>
+    </main>
+  </body>
+</html>

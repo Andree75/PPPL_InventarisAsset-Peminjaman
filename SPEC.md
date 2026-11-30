@@ -1,124 +1,71 @@
-# SPEC — US-00 Setup proyek, struktur repo & data seed sintetis
+# SPEC — US-01 Login & penyimpanan kata sandi hash
 
-Sumber kebutuhan: GitHub issue Andree75/PPPL_InventarisAsset-Peminjaman#14 dan PRD Sistem Inventory CampusAsset v0.1 (3 November), yang diberikan pemilik sebagai referensi pada 30 November 2026. Instruksi “kerjakan issue itu” menyetujui user story dan acceptance criteria pada issue tersebut. PRD asli tidak disalin ke repository karena memuat identitas anggota/narasumber; hanya kebutuhan produknya yang dirujuk.
+Acuan produk bersama: [`prd.md`](prd.md). Sumber US-01: GitHub issue Andree75/PPPL_InventarisAsset-Peminjaman#12 (dibuka kembali oleh pemilik setelah tertutup tanpa PR/implementasi), dibangun di atas US-00. Stack US-01 tetap Node.js 24 + Express 5 + SQLite dan HTML/CSS/JavaScript native. Rencana Vue/PostgreSQL dibahas melalui ADR terpisah, bukan di story ini.
 
-## 1. Latar & masalah
+## 1. Scope
 
-Repository baru berisi README, sehingga belum ada aplikasi atau basis data yang dapat dipakai tim. Sprint berikutnya membutuhkan fondasi lokal yang dapat direset serta data sepenuhnya fiktif, bukan data internal kampus.
+IN: login akun dummy aktif, verifikasi hash scrypt dengan salt, sesi cookie HTTP-only, status sesi, logout, halaman login/dashboard ringkas per peran, pengamanan input/cookie/rate limit sederhana, pengujian backend dan frontend, serta dokumentasi instalasi Docker.
 
-## 2. Scope
+OUT: registrasi/lupa/reset password, SSO, MFA, RBAC endpoint domain (US-02), perubahan password, akun nyata kampus, session store terdistribusi, audit log, deployment production, serta migrasi Vue/PostgreSQL.
 
-- IN: aplikasi web lokal, halaman utama placeholder, SQLite dan migrasi awal, seed idempoten untuk unit/akun/ruangan/aset/transaksi, reset basis data development, Docker Compose, dokumentasi menjalankan aplikasi, serta pengujian fondasi.
-- OUT: login, RBAC, audit log, state machine, CRUD master, peminjaman aktif, laporan, import/export, deployment staging/production, dan desain UI produk.
+## 2. Perilaku dan keamanan
 
-## 3. Arsitektur & komponen
+- Login memakai username exact dan password dari akun seed. Hanya `is_active=1` yang berhasil.
+- Password tidak pernah disimpan/ditulis sebagai plaintext. Hash yang ada `scrypt$<salt-hex>$<hash-hex>` diverifikasi menggunakan `crypto.scryptSync` dan `timingSafeEqual`; hash malformed ditolak. Login username tidak dikenal tetap melakukan perhitungan dummy yang sebanding untuk mengurangi enumerasi/timing.
+- Request JSON maksimal 16 KiB; body harus objek dengan `username` dan `password` string non-kosong (maksimum masing-masing 128 dan 1024 karakter). Kegagalan kredensial/akun nonaktif selalu respons yang sama.
+- Sesi memakai token acak minimal 256 bit; hanya SHA-256 token disimpan dalam proses server (Map), bukan token mentah/cookie di database/log. TTL 8 jam sejak login, dibersihkan saat logout/kedaluwarsa. Maksimum 10.000 sesi global; entri kedaluwarsa dibersihkan lalu entri tertua dihapus saat kapasitas penuh. Tidak ada klaim persistensi sesi setelah restart.
+- Cookie `campusasset_session`: `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age=28800`; `Secure` hanya bila `NODE_ENV=production`. Logout meng-expire-kan cookie dan selalu idempoten.
+- Endpoint login dibatasi per kombinasi IP + username: 5 kegagalan dalam window 10 menit menyebabkan penolakan sampai window berakhir. Kegagalan malformed body ikut dihitung bila username valid; login sukses mereset counter kombinasi tersebut. State hanya in-memory dan dibatasi/cleanup agar tidak tumbuh tanpa batas. Respons limit tidak membocorkan akun.
+- Endpoint API yang memakai cookie menerima hanya `application/json` untuk request ber-body. Origin browser yang ada dan berbeda dari host request ditolak untuk login/logout. Tidak ada CORS lintas origin.
+- Response/log tidak memuat password, hash, token sesi, atau stack trace. Query memakai prepared statement. Log error hanya memakai nama/kode generik, tidak `error.message` dari parser atau body request. Respons login/session memakai `Cache-Control: no-store`.
+- Redirect UI dilakukan JavaScript ke `/dashboard.html` setelah login sukses; API tetap JSON dan tidak meneruskan URL redirect dari client. Dashboard menyebut peran aktual dari server. Halaman login/dashboard tidak membocorkan akun sebelum autentikasi.
 
-```text
-Browser → Express (Node.js 24) → SQLite (node:sqlite)
-                         └──────→ frontend/src/pages/index.html + CSS statis
-```
+## 3. Kontrak API
 
-- Satu proses monolit dan satu file SQLite; tidak ada service eksternal.
-- `backend/src/server.js`: menjalankan HTTP setelah migrasi; melayani halaman statis dan health check.
-- `backend/src/db/`: koneksi, migrasi berurutan, dan seed transaksional.
-- `backend/tests/`: pengujian database dan HTTP memakai `node:test`.
-- `frontend/`: hanya halaman utama statis placeholder, tanpa framework/build step.
-- Root `package.json`: satu set perintah untuk development, migrasi, seed, reset, test, dan lint.
-- Docker Compose: satu service `app`, volume untuk `data/`, host `http://localhost:3000`.
+Semua error JSON: `{ "error": { "code": "STRING", "message": "STRING" } }`.
 
-Halaman `/` berbahasa Indonesia, memakai `lang="id"`, judul dan heading “CampusAsset”, keterangan bahwa aplikasi berjalan, serta label simulasi pendidikan. Semantik HTML dasar (`main`, satu `h1`), responsif, dan tidak memakai CDN. Halaman ini bukan desain UI produk; DESIGN.md baru diperlukan saat story UI sesungguhnya.
+### POST /api/auth/login
 
-Keputusan stack tercatat di `docs/adr/ADR-001-stack.md`.
+Body `{ "username": string, "password": string }`.
 
-## 4. Data model
+- `200`: `{ "user": { "username", "displayName", "role", "unitId" } }` + Set-Cookie sesi. `unitId` null untuk admin.
+- `400` `VALIDATION_ERROR`: format body/field salah.
+- `401` `INVALID_CREDENTIALS`: `Username atau kata sandi salah.` untuk username/password salah dan akun nonaktif.
+- `413` `VALIDATION_ERROR`: body melebihi 16 KiB.
+- `429` `LOGIN_RATE_LIMITED`: `Terlalu banyak percobaan login. Coba lagi nanti.` + `Retry-After` detik.
+- `403` `ORIGIN_NOT_ALLOWED` untuk Origin berbeda; `415` `UNSUPPORTED_MEDIA_TYPE` bila Content-Type bukan JSON.
 
-Semua tabel memakai ID teks deterministik sebagai primary key, wajib `NOT NULL` untuk field inti, foreign key aktif, dan waktu ISO-8601 UTC. Nilai natural key diberi constraint `UNIQUE`. Foreign key historis memakai `ON DELETE RESTRICT`. Index dibuat untuk seluruh foreign key dan kolom pencarian status.
+### GET /api/auth/session
 
-### `units`
-- `id`, `code` unik, `name`, `created_at`, `updated_at`.
+- Tanpa sesi: `200` `{ "authenticated": false }` (tanpa detail akun).
+- Dengan sesi valid: `200` `{ "authenticated": true, "user": { "username", "displayName", "role", "unitId" } }`.
 
-### `users`
-- `id`, `username` unik, `display_name`, `email` unik dengan domain `.example`, `password_hash`, `role`, nullable `unit_id → units`, `is_active`, `created_at`, `updated_at`.
-- `role`: `STAFF_LAPANGAN`, `UNIT_PEMINJAM`, `SUPERVISOR_SARPRAS`, `SUPER_ADMIN`.
-- Tidak ada NIP, nomor telepon, alamat, atau nama orang nyata.
+### POST /api/auth/logout
 
-### `rooms`
-- `id`, `code` unik, `name`, `location`, `capacity > 0`, `responsible_user_id → users`, `is_active`, `created_at`, `updated_at`.
+- `200` `{ "loggedOut": true }` dan cookie dihapus, baik sesi ada, tidak ada, maupun tidak valid.
+- `403`/`415` memakai aturan origin/media yang sama bila request mencoba mengirim body.
 
-### `assets`
-- `id`, `asset_number` unik, `name`, `category`, `unit_id → units`, nullable `room_id → rooms`, `responsible_user_id → users`, `status`, `created_at`, `updated_at`.
-- Status awal yang diizinkan: `TERSEDIA`, `DIPINJAM`, `PERBAIKAN`, `RUSAK`. Aturan transisi bukan scope US-00.
+Route lain tetap kompatibel dengan US-00; tidak mengimplementasikan proteksi RBAC domain pada story ini.
 
-### `loans`
-- `id`, `requester_user_id → users`, `unit_id → units`, nullable `approver_user_id → users`, `purpose`, `start_at`, `end_at` dengan `end_at > start_at`, `status`, nullable `rejection_reason`, nullable `handed_over_at`, nullable `handed_over_by_user_id → users`, nullable `returned_at`, nullable `returned_by_user_id → users`, nullable `return_condition`, `is_late`, `created_at`, `updated_at`.
-- Status: `MENUNGGU`, `DISETUJUI`, `DITOLAK`, `DISERAHKAN`, `DIKEMBALIKAN`, `DIBATALKAN`.
-- Peminjaman ruang belum dimodelkan; ditambahkan oleh US-13 bila dibutuhkan.
+## 4. UI
 
-### `loan_items`
-- Composite primary key `(loan_id, asset_id)`, keduanya foreign key `RESTRICT`.
+- `/` tetap halaman status, menambah tautan jelas ke `/login.html`.
+- `/login.html`: satu `h1` CampusAsset, label simulasi, form dengan label terhubung, `autocomplete=username/current-password`, tombol submit, status/error `role=alert`/live region, navigasi keyboard, dan tampilan responsif. JavaScript native mengirim fetch JSON, menangani kegagalan tanpa membawa password ke URL/localStorage, lalu `location.assign('/dashboard.html')` pada sukses.
+- `/dashboard.html`: hanya shell dan skrip native. Saat `GET session` belum login, alihkan ke login. Saat login tampilkan sapaan, display name, role yang dipetakan ke Bahasa Indonesia, unit bila ada, dan tombol logout. Logout kembali ke login. Tidak mempercayai data akun dari query/localStorage.
+- `/styles.css`, `/login.js`, `/dashboard.js` dipakai bersama dari folder pages yang sama; tanpa CDN/framework/build step.
 
-### Migrasi, seed, dan reset
+## 5. Acceptance criteria terukur
 
-- Migrasi SQL tersimpan di `backend/src/db/migrations/` dan dicatat di tabel metadata migrasi agar tidak dijalankan dua kali.
-- Seed berjalan dalam satu transaksi dan aman diulang: ID fixture tetap, `INSERT` tidak menggandakan atau menimpa perubahan lokal yang sudah ada.
-- Fixture minimal: 4 unit, 4 akun (satu per peran), 3 ruangan, 6 aset, 2 peminjaman beserta itemnya; satu transaksi menunggu dan satu sudah dikembalikan.
-- Nama fixture memakai label seperti “Unit Dummy Sarpras” dan “Akun Dummy Staff”; seluruh email memakai `.example`.
-- Semua akun dummy memakai kata sandi publik untuk simulasi `CampusAsset!2026`; hanya hash `scrypt` dengan salt acak yang disimpan di database. Nilai ini bukan secret dan tidak boleh dipakai sebagai akun nyata.
-- Seed tidak berjalan otomatis bila `NODE_ENV=production`.
-- Reset hanya untuk development/test dan hanya menghapus file SQLite yang dikonfigurasi setelah memastikan path berada di dalam direktori data proyek; reset menolak berjalan bila `NODE_ENV=production`. Setelah reset, migrasi dan seed berjalan kembali.
+1. Login keempat akun seed aktif berhasil, mendapat cookie sesi, dan UI mengarah ke dashboard dengan peran sesuai database.
+2. Password salah, username tidak ada, akun nonaktif, body invalid, dan akun valid masing-masing menghasilkan status/pesan sesuai kontrak; dua kasus kredensial gagal tidak membedakan username/password.
+3. Database tetap hanya memiliki hash scrypt dengan salt; verifikasi salah tidak menerima password plaintext/hash dan negative test membuktikan `timingSafeEqual` digunakan dengan aman.
+4. Session endpoint tidak membocorkan akun saat anonim; cookie valid mengembalikan pengguna yang benar; token acak/tampered/expired ditolak; logout menginvalidasi dan menghapus cookie.
+5. Cookie memiliki seluruh atribut §2; login dibatasi setelah lima kegagalan per IP+username; origin/media-type/body-limit ditegakkan.
+6. Semua file frontend tersedia langsung, label/input/live region/logout bekerja, dashboard tanpa sesi kembali ke login; tidak ada password/token di localStorage atau URL.
+7. Test existing tetap lulus; test baru mencakup happy path seluruh peran, kegagalan, sesi/cookie/logout, hash, rate limit/origin/validasi. `npm test`, `npm run lint` lulus.
+8. README menjelaskan prasyarat/instalasi Docker Desktop Windows (WSL2), macOS, Linux, perintah compose/reset/test/troubleshooting, akun dummy login, session in-memory dan batas development. `docker compose config` valid dan smoke Docker mencatat hasil aktual.
+9. Security review dan QA independen mencatat temuan serta hasil aktual; tidak ada high/critical finding terbuka saat handoff.
 
-## 5. API surface
+## 6. Batas operasional
 
-Kontrak HTTP ada di `docs/contracts/openapi.yaml`.
-
-- `GET /api/health` → `200` dengan `{ "status": "ok", "database": "ok" }`; query database nyata harus berhasil.
-- `GET /` → `200 text/html` halaman utama.
-- Tidak ada endpoint domain lain pada US-00.
-
-## 6. Security requirements
-
-- Belum ada autentikasi/autorisasi pada story ini; US-01 dan US-02 akan menambahkannya. Jangan membuat login palsu atau endpoint mutasi sebagai jalan pintas.
-- Tidak ada input publik selain dua GET di atas. Nonaktifkan header identitas Express.
-- Konfigurasi melalui `.env`; `.env`, file database, dan secret tidak dicommit. `.env.example` hanya berisi nilai lokal non-secret.
-- Tidak ada rate limiting pada US-00 karena tidak ada login atau endpoint tulis; wajib dinilai kembali pada US-01.
-- Jangan mencetak isi environment, `password_hash`, isi database, atau stack error ke response/log HTTP normal.
-- Container memakai user non-root.
-- Seluruh data seed harus jelas sintetis; jangan mengambil data dari kampus.
-
-## 7. Non-goals
-
-- Menyelesaikan fitur dari issue #11–#13 dan #15–#29.
-- Memilih library autentikasi, membuat session, atau mendefinisikan matriks RBAC.
-- Menjamin migrasi production/zero-downtime; environment saat ini khusus development dengan data sintetis.
-- Menambah ORM, frontend framework, database server, atau layanan cloud.
-
-## 8. Acceptance criteria
-
-- [ ] Pada checkout bersih, `npm ci` lalu `npm run dev` menyediakan `/` dan `/api/health` pada port 3000; keduanya merespons 200.
-- [ ] `docker compose up --build` juga menyediakan kedua respons tersebut.
-- [ ] Setelah `npm run seed`, tersedia minimal 4 unit, 4 akun mencakup seluruh empat peran, 3 ruangan, 6 aset, dan 2 transaksi beserta itemnya.
-- [ ] Seluruh nama/email seed fiktif; tidak ada identitas pribadi. Field `password_hash` bukan teks `CampusAsset!2026` dan memakai format hash scrypt.
-- [ ] Menjalankan `npm run seed` dua kali tidak menambah duplikat atau mengubah jumlah/natural key fixture.
-- [ ] `npm run db:reset` pada database test/development menghasilkan kumpulan fixture dengan ID, natural key, relasi, jumlah, dan waktu fixture yang konsisten.
-- [ ] Reset produk­si ditolak dan path database di luar direktori data proyek ditolak.
-- [ ] `npm test`, `npm run lint`, dan pemeriksaan `docker compose config` lulus.
-- [ ] README memuat prasyarat, perintah lokal/Docker, seed/reset, akun dummy, test/lint, dan struktur folder yang benar.
-
-## 9. Open questions
-
-Tidak ada.
-
-## 10. Implementation notes
-
-- T-001: gunakan ESM dan dependency runtime hanya Express; SQLite memakai `node:sqlite` bawaan Node 24. Buat test reset/idempotensi memakai file database sementara, bukan database developer. Jalankan migrasi sebelum seed/server.
-- T-002: HTML dan CSS statis saja; jangan menambah JavaScript atau dependency.
-- T-003: Compose menjalankan migrasi dan seed sebelum server. README mengganti placeholder URL clone dengan URL repository sebenarnya.
-- T-004: uji dari database sementara/checkout bersih dan catat hasil aktual, bukan mengulang klaim implementer.
-
-## 11. Code quality baseline
-
-- Runtime minimum Node.js 24; JavaScript ESM.
-- `npm test`: seluruh test `node:test` lulus tanpa menyentuh database developer.
-- `npm run lint`: ESLint tanpa error untuk JavaScript backend/test.
-- `docker compose config`: konfigurasi valid.
-- Tidak ada dependency baru di luar Express dan ESLint untuk US-00 tanpa perubahan ADR oleh tech-lead.
+In-memory session/rate limit cocok hanya untuk satu proses development dan hilang saat restart. Production memerlukan store bersama, proxy/rate-limit terdistribusi, HTTPS, secret/config hardening, serta RBAC lanjutan. Tidak ada data identitas nyata atau rahasia baru yang dicommit.

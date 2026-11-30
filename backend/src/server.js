@@ -12,6 +12,7 @@ if (config.nodeEnv !== 'production') {
   seed(db, { nodeEnv: config.nodeEnv });
 }
 
-createApp(db).listen(config.port, () => {
+// In-memory sessions and rate limits are per process, so sessions do not survive a restart.
+createApp(db, { nodeEnv: config.nodeEnv }).listen(config.port, () => {
   console.log(`CampusAsset listening on http://localhost:${config.port}`);
 });
