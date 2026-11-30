@@ -1,6 +1,6 @@
 # SPEC — US-01 Login & penyimpanan kata sandi hash
 
-Sumber: GitHub issue Andree75/PPPL_InventarisAsset-Peminjaman#12 (dibuka kembali oleh pemilik setelah tertutup tanpa PR/implementasi), dibangun di atas US-00. Stack US-01 tetap Node.js 24 + Express 5 + SQLite dan HTML/CSS/JavaScript native. Rencana Vue/PostgreSQL dibahas melalui ADR terpisah, bukan di story ini.
+Acuan produk bersama: [`prd.md`](prd.md). Sumber US-01: GitHub issue Andree75/PPPL_InventarisAsset-Peminjaman#12 (dibuka kembali oleh pemilik setelah tertutup tanpa PR/implementasi), dibangun di atas US-00. Stack US-01 tetap Node.js 24 + Express 5 + SQLite dan HTML/CSS/JavaScript native. Rencana Vue/PostgreSQL dibahas melalui ADR terpisah, bukan di story ini.
 
 ## 1. Scope
 

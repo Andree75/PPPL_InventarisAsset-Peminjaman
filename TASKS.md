@@ -1,6 +1,6 @@
 # TASKS — US-01 Login & penyimpanan kata sandi hash
 
-Kontrak di `SPEC.md` dan `docs/contracts/openapi.yaml` dikunci tech-lead. Implementer tidak mengubah kontrak/ADR/task milik peran lain. Semua pekerjaan berada di branch `feat/us-01-login` pada `C:\Users\Dimas\Documents\CampusAsset`.
+Acuan produk bersama adalah [`prd.md`](prd.md). Kontrak di `SPEC.md` dan `docs/contracts/openapi.yaml` merupakan turunan PRD dan dikunci tech-lead. Implementer tidak mengubah kontrak/ADR/task milik peran lain. Semua pekerjaan berada di branch `feat/us-01-login` pada `C:\Users\Dimas\Documents\CampusAsset`.
 
 | ID | Role | Task | Inputs | Outputs | Allowed files | Depends on | Acceptance criteria |
 |---|---|---|---|---|---|---|---|
