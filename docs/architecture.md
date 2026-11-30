@@ -9,16 +9,16 @@ Dokumen teknis untuk pengembang dan reviewer. Panduan pengguna ada di [`../READM
 | Runtime | Node.js **24.2+** | Wajib: `node:sqlite` dan `import.meta.main` untuk skrip seed/reset |
 | HTTP | Express **5** | Satu-satunya dependency runtime |
 | Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js` |
-| Frontend | HTML + CSS + JavaScript native | Tanpa framework, tanpa bundler; halaman publik di `frontend/src/pages/`, shell admin di `frontend/src/private/` |
-| Test | `node:test` + `node:assert` | `npm test` |
-| Lint | ESLint | `npm run lint` |
+| Frontend | Vue 3 + Vben Admin 5.5.9 + Vite | Multi-page di `apps/web-ele/`; output publik `frontend/dist/pages/`, shell admin `frontend/dist/private/` |
+| Test | `node:test` + `node:assert` | `pnpm test` dan `pnpm run test:frontend` |
+| Lint | ESLint | `pnpm run lint` |
 | Container | Docker + Docker Compose v2 | Satu service `app`, port 3000, volume `app-data` di `/app/data` |
 
 Keputusan stack beserta alternatif yang ditolak ada di [`adr/ADR-001-stack.md`](adr/ADR-001-stack.md).
 
-**Vue dan PostgreSQL belum dimigrasikan** dan berada di luar story US-02. Keduanya masih kandidat untuk tahap berikutnya, bukan bagian dari implementasi saat ini. Klaim "native JS + SQLite" di dokumen ini menggambarkan kode yang benar-benar berjalan.
+**Migrasi frontend Vue/Vben aktif.** Login mengikuti thumbnail referensi Figma dua panel sejauh yang dapat diakses; dashboard/admin memakai komponen Vben. Hanya fitur existing yang diaktifkan: login cookie, profil/role/unit, daftar akun read-only, dan logout. Sidebar berisi Dashboard serta Kelola akun khusus Super Admin; demo, statistik, dan kontrol tanpa API tidak diaktifkan.
 
-**Keputusan owner soal UI:** tampilan native (HTML/CSS/JS) bersifat sementara dan akan diganti Vue. Desain ulang, polish, audit mobile/aksesibilitas baru, dan migrasi Vue **bukan** bagian acceptance US-02; yang diverifikasi hanya fungsi, RBAC, dan keamanan. Tampilan yang ada dibiarkan apa adanya.
+ADR awal US-00 mencatat fondasi monolit dan SQLite; keputusan frontend statis di ADR tersebut telah digantikan oleh migrasi Vue issue #33. PostgreSQL tetap belum dimigrasikan.
 
 ## 2. Bentuk monolitik
 
@@ -40,15 +40,22 @@ backend/src/
     migrate.js     # runner migrasi (file SQL di db/migrations/)
     seed.js        # data sintetis idempoten
     reset.js       # hapus DB development lalu migrasi+seed
-frontend/src/pages/          # root statis (publik)
-  index.html                 # placeholder publik; kanonik `/` dan `/index.html` dijawab route redirect
-  login.html, dashboard.html
-  dashboard.js, admin.js, styles.css
-frontend/src/private/        # di luar root statis
-  admin.html                 # shell halaman admin, hanya lewat route ber-guard
+apps/web-ele/                   # sumber Vue multi-page
+  login.html, dashboard.html, admin.html
+  src/api/core/auth.ts           # fetch same-origin + validasi kontrak API
+  src/store/auth.ts              # login, sesi, logout; bukan sumber otorisasi
+  src/router/                    # URL HTML existing
+  src/layouts/basic.vue          # shell Vben dan sidebar sesuai role server
+  src/views/                     # login, dashboard, admin read-only
+packages/, internal/            # fondasi Vben 5.5.9 (MIT)
+scripts/build-frontend.js       # output publik/private
+frontend/dist/pages/            # root statis (publik)
+  index.html, login.html, dashboard.html, assets/
+frontend/dist/private/          # di luar root statis
+  admin.html                    # shell halaman admin, hanya lewat route ber-guard
 ```
 
-`frontend/src/private/` sengaja berada di luar `frontend/src/pages/`, sehingga `express.static` tidak dapat menjangkaunya lewat nama pendek, alternate data stream, sufiks, atau alias filesystem lain. Shell hanya dikirim oleh route ber-guard dengan `sendFile` ke path tetap (tidak pernah diturunkan dari URL), setelah `requireRole('SUPER_ADMIN')` untuk GET/HEAD. `admin.js` dan `styles.css` tetap publik karena tidak memuat data; datanya baru diambil `/api/admin/users` yang juga ber-guard.
+`frontend/dist/private/` sengaja berada di luar `frontend/dist/pages/`, sehingga `express.static` tidak dapat menjangkaunya lewat nama pendek, alternate data stream, sufiks, atau alias filesystem lain. Shell hanya dikirim oleh route ber-guard dengan `sendFile` ke path tetap (tidak pernah diturunkan dari URL), setelah `requireRole('SUPER_ADMIN')` untuk GET/HEAD. JavaScript/CSS aplikasi publik tidak memuat data; datanya baru diambil `/api/admin/users` yang juga ber-guard. Sumber `frontend/dist/private/admin.html` tetap dipertahankan untuk kontrak test legacy, tetapi output server berasal dari build Vue.
 
 Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. Semua state proses (sesi, penghitung login) hidup di memori proses yang sama.
 
@@ -61,7 +68,7 @@ Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. S
 | `/api/auth/session` | GET | publik | `200 {authenticated:true,user}` atau `{authenticated:false}` |
 | `/api/auth/logout` | POST | publik | `200 {loggedOut:true}` |
 | `/api/admin/users` | GET | `SUPER_ADMIN` | `200 {users:[...]}`; anon `401`; peran lain `403` |
-| `/admin.html` | GET/HEAD | `SUPER_ADMIN` | `200` shell dari `frontend/src/private/`; anon `302 → /login.html`; peran lain `403` HTML |
+| `/admin.html` | GET/HEAD | `SUPER_ADMIN` | `200` shell dari `frontend/dist/private/`; anon `302 → /login.html`; peran lain `403` HTML |
 | varian penulisan path admin (`/%61dmin.html`, `/admin%2Ehtml`, `//admin.html`, `/./admin.html`, `/x/%2e%2e/admin.html`) | GET | sama dengan `/admin.html` | guard menormalkan path seperti `express.static`, jadi hasilnya identik: anon `302`, non-admin `403`, admin `200` |
 | `/admin.html/`, `/admin.html/missing` | GET | — | `404` untuk semua peran (tidak pernah membuka shell) |
 | alias filesystem (`/admin~1.htm`, `/ADMIN~1.HTM`, `/admin%7E1.htm`, `/admin.html::$DATA`, `/admin.html.`, `/admin.html%20`, `/admin.html%2f`) | GET | — | `404` untuk semua peran; shell tidak ada di root statis, jadi alias tidak punya file tujuan |
@@ -87,21 +94,21 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 - **Batas body**: 16 KB, `Content-Type` harus JSON, timeout baca 10 detik.
 - **Pesan error** memakai envelope `{error:{code,message}}` dengan kode `AUTHENTICATION_REQUIRED`, `FORBIDDEN`, `INVALID_CREDENTIALS`, `VALIDATION_ERROR`, `LOGIN_RATE_LIMITED`.
 - **Cache**: semua respons auth, `/api/admin/users`, dan `/admin.html` (termasuk penolakan dan redirect) memakai `Cache-Control: no-store`; HTML yang dihasilkan server juga `X-Content-Type-Options: nosniff`. Route keputusan juga `no-store` pada `401`, `403`, dan `404`.
-- **Shell admin tidak publik.** `admin.html` hanya ada di `frontend/src/private/`, di luar root statis. Satu route ber-guard (`requireRole('SUPER_ADMIN')` untuk GET/HEAD) mengirimnya dengan `sendFile` ke path tetap; alias filesystem, dot segment, dan sufiks berakhir `404`.
+- **Shell admin tidak publik.** `admin.html` hanya ada di `frontend/dist/private/`, di luar root statis. Satu route ber-guard (`requireRole('SUPER_ADMIN')` untuk GET/HEAD) mengirimnya dengan `sendFile` ke path tetap; alias filesystem, dot segment, dan sufiks berakhir `404`.
 - **Tidak ada kebocoran**: halaman penolakan `/admin.html` tidak memuat shell admin, tabel, script, maupun tautan API.
 
 ### Batas yang diketahui saat ini
 
 1. **Role guard ≠ kepemilikan resource.** US-09 wajib menambahkan pemeriksaan penanggung jawab aset, status pengajuan, validasi keputusan, transaksi, dan audit sebelum route keputusan berfungsi.
 2. **Satu proses.** Sesi dan limiter tidak dibagi antar-instance; produksi membutuhkan session store bersama dan HTTPS.
-3. **Folder `private/` tidak boleh dijadikan static root.** Menambah `frontend/src/private` ke `express.static` akan mengembalikan seluruh masalah akses shell. Symlink dari `pages/` menuju `private/` bukan skenario repo ini dan tidak ditangani khusus.
+3. **Folder `private/` tidak boleh dijadikan static root.** Menambah `frontend/dist/private` ke `express.static` akan mengembalikan seluruh masalah akses shell. Symlink dari `pages/` menuju `private/` bukan skenario repo ini dan tidak ditangani khusus.
 
 ## 5. Database dan data sintetis
 
-- Lokasi default `data/campusasset.sqlite` (relatif ke root repo); `DATA_DIR` dan `DB_PATH` dapat diubah untuk Node.js lokal. `DB_PATH` harus berada di dalam `DATA_DIR`, jika tidak `npm run db:reset` menolak.
+- Lokasi default `data/campusasset.sqlite` (relatif ke root repo); `DATA_DIR` dan `DB_PATH` dapat diubah untuk Node.js lokal. `DB_PATH` harus berada di dalam `DATA_DIR`, jika tidak `pnpm run db:reset` menolak.
 - Migrasi dan seed berjalan otomatis saat server start. Seed idempoten.
 - Akun dummy (password `CampusAsset!2026`): `staff.dummy`, `peminjam.dummy`, `supervisor.dummy`, `admin.dummy`.
-- `npm run db:reset` menghapus file DB development lalu migrasi + seed ulang. Di Docker, restart `app` setelah reset agar proses memakai file baru.
+- `pnpm run db:reset` menghapus file DB development lalu migrasi + seed ulang. Di Docker, restart `app` setelah reset agar proses memakai file baru.
 - Test memakai SQLite in-memory atau direktori temp OS, bukan database developer.
 
 ## 6. Verifikasi dan smoke test
@@ -109,10 +116,12 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 Perintah dasar:
 
 ```bash
-npm test          # 68 test: auth, session, rate limit, RBAC, guard path+alias, root redirect, regresi
-npm run lint
+pnpm run test:frontend # 2 test kontrak klien auth
+pnpm test          # 68 test: auth, session, rate limit, RBAC, guard path+alias, root redirect, regresi
+pnpm run lint
+pnpm build
 docker compose config
-docker compose exec app npm test     # di container yang berjalan
+docker compose exec app pnpm test     # di container development yang berjalan
 ```
 
 ### Smoke test akses admin (PowerShell)
@@ -169,7 +178,7 @@ curl -si http://localhost:3000/admin.html | head -n 3            # 302 ke /login
 | `GET /dashboard.html` (semua peran aktif) | `200 text/html` |
 | login `admin.dummy` | `200` + `Set-Cookie` |
 | `GET /api/admin/users` (admin) | `200`, `Cache-Control: no-store`, 4 akun, field publik saja |
-| `GET /admin.html` (admin) | `200 text/html`, `no-store`, `nosniff`, berisi `<h1>Kelola akun</h1>` (dikirim dari `frontend/src/private/` lewat `sendFile` path tetap) |
+| `GET /admin.html` (admin) | `200 text/html`, `no-store`, `nosniff`, berisi `<h1>Kelola akun</h1>` (dikirim dari `frontend/dist/private/` lewat `sendFile` path tetap) |
 | `GET /admin.html` (anonim) | `302 → /login.html`, `no-store`, `nosniff`, tanpa shell |
 | `GET /api/admin/users` (anonim) | `401 AUTHENTICATION_REQUIRED`, `no-store` |
 | staff / peminjam / supervisor → `/admin.html` | `403 text/html` "Akses ditolak", `no-store`, `nosniff`, tanpa shell |
@@ -183,7 +192,7 @@ Verifikasi UI dilakukan di Chrome dan Edge (login keempat peran, halaman admin, 
 
 ### Matriks varian path admin (hasil saya jalankan sendiri)
 
-Dikirim lewat socket mentah di container Linux agar klien tidak menormalkan dot segment. Shell hanya ada di `frontend/src/private/`, jadi seluruh varian alias berakhir di 404 apa pun perannya.
+Dikirim lewat socket mentah di container Linux agar klien tidak menormalkan dot segment. Shell hanya ada di `frontend/dist/private/`, jadi seluruh varian alias berakhir di 404 apa pun perannya.
 
 | Path | anon | staff / peminjam / supervisor | admin |
 |---|---|---|---|
@@ -199,6 +208,6 @@ Dikirim lewat socket mentah di container Linux agar klien tidak menormalkan dot 
 
 Semua respons 302/403/200 di atas `no-store` + `nosniff`; seluruh 404 tanpa shell. `HEAD /admin.html` mengikuti hasil GET (anon 302, staff 403, admin 200 `no-store`).
 
-Kontrol negatif: `/login.html`, `/a/../login.html`, `/admin.js`, dan `/styles.css` tetap `200` publik untuk semua peran (aset publik, tanpa data); `/admin.html/` dan `/admin.html/missing` `404` untuk semua peran; `/admin.html/..` dijawab `301` oleh lapisan statis.
+Kontrol negatif: `/login.html` dan `/a/../login.html` tetap `200` publik untuk semua peran; `/admin.html/` dan `/admin.html/missing` `404` untuk semua peran; `/admin.html/..` dijawab `301` oleh lapisan statis.
 
-Host Windows diuji terpisah dengan `createApp` + `pagesDir` yang sama (jalur `npm start`), hasilnya konsisten: kanonik + encoded 302/403/200 sesuai peran dengan `no-store`+`nosniff`, dan seluruh alias (8.3 short name, ADS, titik, `%20`, `%2f`) `404` tanpa shell untuk anon, staff, maupun admin. Alias tidak lagi berbahaya karena tidak ada file `admin.html` di root statis yang bisa dijangkau.
+Host Windows diuji terpisah dengan `createApp` + `pagesDir` yang sama (jalur `pnpm start`), hasilnya konsisten: kanonik + encoded 302/403/200 sesuai peran dengan `no-store`+`nosniff`, dan seluruh alias (8.3 short name, ADS, titik, `%20`, `%2f`) `404` tanpa shell untuk anon, staff, maupun admin. Alias tidak lagi berbahaya karena tidak ada file `admin.html` di root statis yang bisa dijangkau.

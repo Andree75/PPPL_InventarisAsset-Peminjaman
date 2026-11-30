@@ -1,5 +1,5 @@
 export default [
-  { ignores: ['node_modules/**', 'data/**', 'frontend/**'] },
+  { ignores: ['node_modules/**', 'data/**', 'frontend/**', 'apps/**', 'internal/**', 'packages/**', 'pnpm-lock.yaml'] },
   {
     files: ['**/*.js'],
     languageOptions: {

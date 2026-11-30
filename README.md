@@ -11,7 +11,7 @@ Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus imp
 Pilih salah satu cara menjalankan aplikasi:
 
 - **Docker (disarankan):** Git, Docker Desktop atau Docker Engine, dan Docker Compose v2.
-- **Node.js lokal:** Git dan Node.js **24.2 atau lebih baru**.
+- **Node.js lokal:** Git, Node.js **24.2 atau lebih baru**, dan pnpm **10.12.4** (`corepack enable`).
 
 ### Menyiapkan Docker
 
@@ -51,8 +51,10 @@ docker compose logs -f app
 ### Menjalankan dengan Node.js
 
 ```bash
-npm ci
-npm run dev
+corepack enable
+pnpm install --frozen-lockfile
+pnpm build
+pnpm run dev
 ```
 
 Data awal juga disiapkan otomatis saat server dimulai. Jika dijalankan berulang, data yang sama tidak diduplikasi.
@@ -109,21 +111,23 @@ Keputusan peminjaman belum berfungsi pada tahap ini (menunggu US-09). Matriks ru
 4. Buka langsung `http://localhost:3000/admin.html`. Server menjawab **403** dengan halaman "Akses ditolak" dan tautan kembali ke dashboard—bukan halaman admin.
 5. Tanpa login (jendela privat atau setelah keluar), buka alamat yang sama. Server mengalihkan ke `/login.html`.
 
-Daftar akun hanya berisi field publik (username, nama, peran, unit, status aktif); tidak ada password, email, maupun ID internal. Halaman admin disimpan di luar folder publik (`frontend/src/private/admin.html`) dan hanya dikirim setelah pemeriksaan peran, sehingga varian penulisan path maupun alias nama file berakhir `404`. Detail perilaku dan matriks pengujian ada di **[`docs/architecture.md`](docs/architecture.md)**.
+Daftar akun hanya berisi field publik (username, nama, peran, unit, status aktif); tidak ada password, email, maupun ID internal. Halaman admin disimpan di luar static root (`frontend/dist/private/admin.html`, disalin dari `apps/web-ele/admin.html` saat build) dan hanya dikirim setelah pemeriksaan peran, sehingga varian penulisan path maupun alias nama file berakhir `404`. Detail perilaku dan matriks pengujian ada di **[`docs/architecture.md`](docs/architecture.md)**.
 
 ### Batas tahap saat ini
 
 - **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, dan ringkasan akun baca-saja. Registrasi aset, peminjaman, persetujuan, pemeliharaan, dan audit log belum ada; aplikasi ini belum siap produksi.
 - **Halaman admin hanya baca-saja.** Tidak ada CRUD akun, ubah peran, atau nonaktifkan akun lewat aplikasi (US-03).
 - **Peran bukan kepemilikan.** Staf Lapangan dan Supervisor Sarpras belum boleh memutuskan peminjaman apa pun; batas itu baru ditegakkan di US-09.
-- **Tampilan masih sementara.** UI native HTML/CSS/JS akan diganti Vue; desain ulang dan polish tampilan bukan bagian acceptance US-02.
+- **Tampilan Vue/Vben aktif.** Login memakai referensi thumbnail Figma dua panel; dashboard dan admin memakai fondasi Vue Vben Admin v5.5.9. Fitur inventaris dan peminjaman tetap belum diaktifkan.
 - **Satu proses saja.** Sesi dan penghitung login disimpan di memori proses, sehingga semua sesi berakhir saat server/container dimulai ulang dan tidak dibagi antar-instance. Deployment produksi membutuhkan session store bersama dan HTTPS.
 
 ## Memverifikasi instalasi
 
 ```bash
-npm test            # seluruh test backend (68 test)
-npm run lint
+pnpm run test:frontend # 2 test kontrak klien auth
+pnpm test            # 68 test backend
+pnpm run lint
+pnpm build
 docker compose config
 ```
 
@@ -131,17 +135,18 @@ Test memakai database sementara sehingga tidak menyentuh data developer. Untuk s
 
 ## Arsitektur singkat
 
-CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan halaman sekaligus, dengan database SQLite satu file lewat `node:sqlite`. Frontend berupa HTML/CSS/JavaScript native tanpa framework dan tanpa bundler. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
+CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; URL existing tetap dipertahankan. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
 
 ```
-backend/src/    server.js · app.js · config.js
-                auth/ (login, sesi, guard peran, limiter)
-                db/   (migrasi, seed, reset)
-frontend/src/pages/     login · dashboard (+ aset: admin.js, styles.css)
-frontend/src/private/   admin.html (di luar folder publik, hanya lewat route ber-guard)
+apps/web-ele/           sumber aplikasi Vue, router, views, store, entry HTML
+packages/ internal/     fondasi Vue Vben Admin v5.5.9 (MIT)
+backend/src/            server.js · app.js · config.js · auth/ · db/
+scripts/build-frontend.js  memisahkan output publik dan private
+frontend/dist/pages/    login · dashboard · aset publik (static root)
+frontend/dist/private/  admin.html (hanya lewat route Super Admin)
 ```
 
-**Vue dan PostgreSQL belum dimigrasikan** dan berada di luar cakupan story saat ini; stack yang berjalan tetap Node.js + Express + SQLite + JavaScript native. Rincian struktur, rute, matriks akses, dan batas keamanan ada di **[`docs/architecture.md`](docs/architecture.md)**; alasan pemilihan stack ada di [`docs/adr/ADR-001-stack.md`](docs/adr/ADR-001-stack.md).
+Build produksi wajib dijalankan sebelum server lokal pertama kali. PostgreSQL belum dimigrasikan. Rincian struktur, rute, matriks akses, dan batas keamanan ada di **[`docs/architecture.md`](docs/architecture.md)**; ADR awal stack ada di [`docs/adr/ADR-001-stack.md`](docs/adr/ADR-001-stack.md).
 
 ## Konfigurasi opsional
 
@@ -180,10 +185,10 @@ Perintah berikut aman diulang tanpa menduplikasi data:
 
 ```bash
 # Node.js lokal
-npm run seed
+pnpm run seed
 
 # Docker
-docker compose exec app npm run seed
+docker compose exec app pnpm run seed
 ```
 
 ### Mengembalikan database ke kondisi awal
@@ -193,14 +198,14 @@ docker compose exec app npm run seed
 Hentikan server Node.js lokal sebelum menjalankan reset:
 
 ```bash
-npm run db:reset
-npm run dev
+pnpm run db:reset
+pnpm run dev
 ```
 
 Untuk Docker:
 
 ```bash
-docker compose exec app npm run db:reset
+docker compose exec app pnpm run db:reset
 docker compose restart app
 ```
 

@@ -1,24 +1,33 @@
 {
   "name": "campusasset",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "engines": {
-    "node": ">=24"
+    "node": ">=24",
+    "pnpm": ">=9.12.0"
   },
+  "packageManager": "pnpm@10.12.4",
   "scripts": {
     "dev": "node backend/src/server.js",
     "start": "node backend/src/server.js",
+    "dev:frontend": "pnpm --filter @campusasset/web dev",
+    "build": "pnpm --filter @campusasset/web build && node scripts/build-frontend.js",
     "db:migrate": "node backend/src/db/migrate.js",
     "seed": "node backend/src/db/seed.js",
     "db:reset": "node backend/src/db/reset.js",
     "test": "node --test \"backend/tests/**/*.test.js\"",
-    "lint": "eslint ."
+    "test:frontend": "node --test apps/web-ele/tests/*.test.js",
+    "lint": "eslint backend scripts eslint.config.js"
   },
   "dependencies": {
     "express": "^5.1.0"
   },
   "devDependencies": {
-    "eslint": "^9.39.1"
+    "@vitejs/plugin-vue": "^5.2.4",
+    "eslint": "^9.39.1",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
   }
 }
