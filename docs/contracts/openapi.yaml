@@ -1,0 +1,48 @@
+openapi: 3.1.0
+info:
+  title: CampusAsset Foundation API
+  version: 0.1.0
+  description: Kontrak awal US-00; endpoint domain ditambahkan oleh story berikutnya melalui persetujuan tech-lead.
+paths:
+  /:
+    get:
+      summary: Halaman utama placeholder
+      responses:
+        "200":
+          description: Halaman CampusAsset
+          content:
+            text/html:
+              schema:
+                type: string
+  /api/health:
+    get:
+      summary: Status aplikasi dan database
+      responses:
+        "200":
+          description: Aplikasi dan query database berfungsi
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, database]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  database:
+                    type: string
+                    const: ok
+        "503":
+          description: Database tidak dapat diquery
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, database]
+                properties:
+                  status:
+                    type: string
+                    const: error
+                  database:
+                    type: string
+                    const: error

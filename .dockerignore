@@ -1,0 +1,16 @@
+.git
+node_modules
+data
+.env
+*.sqlite
+*.sqlite-journal
+docs
+README.md
+SPEC.md
+TASKS.md
+npm-debug.log*
+Dockerfile
+docker-compose.yml
+.dockerignore
+.gitignore
+.env.example
