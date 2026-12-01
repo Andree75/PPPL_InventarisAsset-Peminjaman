@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
+import { LogOut } from '@vben/icons';
 import { BasicLayout, UserDropdown } from '@vben/layouts';
 import { useAccessStore } from '@vben/stores';
 
@@ -47,7 +48,7 @@ async function logout() {
         </p>
         <ElButton v-if="authStore.sessionError" id="session-retry-button" size="small" :disabled="authStore.sessionLoading" @click="router.go(0)">Coba lagi</ElButton>
         <p v-if="authStore.logoutError" id="logout-error" class="m-0 text-xs text-red-600" role="alert">{{ authStore.logoutError }}</p>
-        <ElButton v-if="authStore.user" id="logout-button" ref="logoutButton" text :disabled="authStore.loginLoading" @click="logout">{{ authStore.loginLoading ? 'Keluar…' : 'Keluar' }}</ElButton>
+        <ElButton v-if="authStore.user" id="logout-button" ref="logoutButton" :icon="LogOut" :disabled="authStore.loginLoading" @click="logout">{{ authStore.loginLoading ? 'Keluar…' : 'Keluar' }}</ElButton>
         <UserDropdown :menus="[]" :text="authStore.user?.displayName" :description :enable-shortcut-key="false" @logout="logout" />
       </div>
     </template>

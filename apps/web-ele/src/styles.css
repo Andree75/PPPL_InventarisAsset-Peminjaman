@@ -31,6 +31,38 @@
 .status:empty { display: none; }
 .error-message { padding: 10px 12px; border-left: 3px solid var(--error); color: var(--error); background: #fff1f0; font-size: 13px; }
 
+/* Tombol aksi T-308: satu warna brand, hover lebih gelap, plain untuk aksi per baris. */
+.el-button { min-height: 36px; padding-inline: 16px; border-radius: 6px; }
+.el-button--primary {
+  --el-button-bg-color: var(--campus-primary);
+  --el-button-border-color: var(--campus-primary);
+  --el-button-text-color: #fff;
+  --el-button-hover-bg-color: #8e1d0f;
+  --el-button-hover-border-color: #8e1d0f;
+  --el-button-hover-text-color: #fff;
+  --el-button-active-bg-color: #75170c;
+  --el-button-active-border-color: #75170c;
+}
+.el-button--primary.is-plain {
+  --el-button-bg-color: #fbece9;
+  --el-button-border-color: #e2b3aa;
+  --el-button-text-color: var(--campus-primary);
+  --el-button-hover-bg-color: #f6dad3;
+  --el-button-hover-border-color: var(--campus-primary);
+  --el-button-hover-text-color: #8e1d0f;
+  --el-button-active-bg-color: #f0c7be;
+  --el-button-active-border-color: #8e1d0f;
+}
+.el-button.is-disabled,
+.el-button.is-disabled:hover { opacity: .6; cursor: not-allowed; }
+.el-button:focus-visible { outline: 2px solid var(--campus-primary); outline-offset: 2px; }
+
+/* Tag status: teks tetap >=4.5:1 di atas tint, warna hanya pendukung. */
+.el-tag.el-tag--success { --el-tag-text-color: #1a6b2f; }
+.el-tag.el-tag--danger { --el-tag-text-color: #a4262c; }
+.el-tag.el-tag--warning { --el-tag-text-color: #8e1d0f; }
+.el-tag.el-tag--primary { --el-tag-text-color: var(--campus-primary); }
+
 @media (max-width: 800px) {
   .login-layout { grid-template-columns: 1fr; }
   .login-intro { min-height: 220px; padding: 32px 24px; border-radius: 0 0 36px 36px; }
