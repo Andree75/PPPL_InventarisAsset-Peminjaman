@@ -8,9 +8,10 @@ Dokumen teknis untuk pengembang dan reviewer. Panduan pengguna ada di [`../READM
 |---|---|---|
 | Runtime | Node.js **24.2+** | Wajib: `node:sqlite` dan `import.meta.main` untuk skrip seed/reset |
 | HTTP | Express **5** | Satu-satunya dependency runtime |
-| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js` |
+| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js`; `001_init.sql` + `002_audit_events.sql` |
+| Audit | Tabel `audit_events` append-only | Service `backend/src/audit.js`; tiga trigger menolak UPDATE, DELETE, dan INSERT ulang id yang sama |
 | Frontend | Vue 3 + Vben Admin 5.5.9 + Vite | Multi-page di `apps/web-ele/`; output publik `frontend/dist/pages/`, shell admin `frontend/dist/private/` |
-| Test | `node:test` + `node:assert` | `pnpm test` dan `pnpm run test:frontend` |
+| Test | `node:test` + `node:assert` | `pnpm test` (backend) dan `pnpm run test:frontend` |
 | Lint | ESLint | `pnpm run lint` |
 | Container | Docker + Docker Compose v2 | Satu service `app`, port 3000, volume `app-data` di `/app/data` |
 
@@ -40,13 +41,15 @@ backend/src/
     migrate.js     # runner migrasi (file SQL di db/migrations/)
     seed.js        # data sintetis idempoten
     reset.js       # hapus DB development lalu migrasi+seed
+  audit.js         # append-only audit + withAudit (transaksi bersama perubahan data)
 apps/web-ele/                   # sumber Vue multi-page
   login.html, dashboard.html, admin.html
   src/api/core/auth.ts           # fetch same-origin + validasi kontrak API
+  src/api/core/admin.ts          # updateRole + listAudit, validasi kontrak audit
   src/store/auth.ts              # login, sesi, logout; bukan sumber otorisasi
   src/router/                    # URL HTML existing
   src/layouts/basic.vue          # shell Vben dan sidebar sesuai role server
-  src/views/                     # login, dashboard, admin read-only
+  src/views/                     # login, dashboard, admin (daftar akun + ubah peran + audit read-only)
 packages/, internal/            # fondasi Vben 5.5.9 (MIT)
 scripts/build-frontend.js       # output publik/private
 frontend/dist/pages/            # root statis (publik)
@@ -68,6 +71,8 @@ Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. S
 | `/api/auth/session` | GET | publik | `200 {authenticated:true,user}` atau `{authenticated:false}` |
 | `/api/auth/logout` | POST | publik | `200 {loggedOut:true}` |
 | `/api/admin/users` | GET | `SUPER_ADMIN` | `200 {users:[...]}`; anon `401`; peran lain `403` |
+| `/api/admin/users/:username/role` | PATCH | `SUPER_ADMIN` | `200 {user:{...}}`; anon `401`; non-admin `403`; username tidak ada `404`; body salah `400`; bukan JSON `415`; `409 LAST_SUPER_ADMIN` bila menurunkan Super Admin aktif terakhir; peran sama = `200` tanpa event |
+| `/api/admin/audit` | GET | `SUPER_ADMIN` | `200 {events:[...]}` terbaru dulu; filter opsional `entityType=ASSET\|USER` + `entityId`; `entityType` di luar enum atau `entityId` tanpa `entityType` → `400`; method lain `404` |
 | `/admin.html` | GET/HEAD | `SUPER_ADMIN` | `200` shell dari `frontend/dist/private/`; anon `302 → /login.html`; peran lain `403` HTML |
 | varian penulisan path admin (`/%61dmin.html`, `/admin%2Ehtml`, `//admin.html`, `/./admin.html`, `/x/%2e%2e/admin.html`) | GET | sama dengan `/admin.html` | guard menormalkan path seperti `express.static`, jadi hasilnya identik: anon `302`, non-admin `403`, admin `200` |
 | `/admin.html/`, `/admin.html/missing` | GET | — | `404` untuk semua peran (tidak pernah membuka shell) |
@@ -81,7 +86,11 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 
 ### Field API admin
 
-`GET /api/admin/users` hanya mengembalikan `username`, `displayName`, `role`, `unitId`, `isActive`, terurut menurut `username`. Tidak ada ID internal, email, password hash, atau timestamp. Endpoint read-only; seluruh respons `Cache-Control: no-store`.
+`GET /api/admin/users` hanya mengembalikan `username`, `displayName`, `role`, `unitId`, `isActive`, terurut menurut `username`. Tidak ada ID internal, email, password hash, atau timestamp. Seluruh respons `Cache-Control: no-store`.
+
+`PATCH /api/admin/users/:username/role` menerima body tepat `{"role":"<enum 4 peran>"}`, mengembalikan ringkasan user yang sama bentuknya, dan menulis `users.role` + `updated_at` + satu event `USER_ROLE_UPDATE` (`changes.role.before`/`after`) dalam satu transaksi. No-op (role sama) tidak menulis event dan tidak mengubah `updated_at`.
+
+`GET /api/admin/audit` mengembalikan event `{id, action, actor:{username,role}, entityType, entityId, changes, createdAt}`, terurut `created_at DESC, id DESC`. Tidak mengekspos `actor_user_id`, email, atau token. `changes` adalah objek `{field:{before,after}}` dengan `null` sebagai nilai sah. Endpoint read-only: tidak ada route ubah/hapus log, dan method selain GET jatuh ke `404` standar.
 
 ## 4. Keamanan dan perilaku
 
@@ -94,6 +103,8 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 - **Batas body**: 16 KB, `Content-Type` harus JSON, timeout baca 10 detik.
 - **Pesan error** memakai envelope `{error:{code,message}}` dengan kode `AUTHENTICATION_REQUIRED`, `FORBIDDEN`, `INVALID_CREDENTIALS`, `VALIDATION_ERROR`, `LOGIN_RATE_LIMITED`.
 - **Cache**: semua respons auth, `/api/admin/users`, dan `/admin.html` (termasuk penolakan dan redirect) memakai `Cache-Control: no-store`; HTML yang dihasilkan server juga `X-Content-Type-Options: nosniff`. Route keputusan juga `no-store` pada `401`, `403`, dan `404`.
+- **Audit append-only.** `audit_events` hanya bisa ditambah. Tiga trigger `RAISE(ABORT)` menolak `UPDATE`, `DELETE`, dan `INSERT` dengan `id` yang sudah ada (menutup `INSERT OR REPLACE`, yang menimpa baris tanpa memicu trigger update/delete). Tidak ada route maupun tombol untuk mengubah atau menghapus log. Snapshot `actor_username`/`actor_role` menjaga riwayat tetap benar setelah akun berubah.
+- **Audit atomik dengan perubahan data.** `withAudit` menjalankan `BEGIN` → perubahan data → `INSERT` audit → `COMMIT`; error apa pun `ROLLBACK` dan route menjawab `500 Internal server error` tanpa data berubah. Tidak ada event yatim dan tidak ada perubahan data tanpa log.
 - **Shell admin tidak publik.** `admin.html` hanya ada di `frontend/dist/private/`, di luar root statis. Satu route ber-guard (`requireRole('SUPER_ADMIN')` untuk GET/HEAD) mengirimnya dengan `sendFile` ke path tetap; alias filesystem, dot segment, dan sufiks berakhir `404`.
 - **Tidak ada kebocoran**: halaman penolakan `/admin.html` tidak memuat shell admin, tabel, script, maupun tautan API.
 
@@ -109,6 +120,7 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 - Migrasi dan seed berjalan otomatis saat server start. Seed idempoten.
 - Akun dummy (password `CampusAsset!2026`): `staff.dummy`, `peminjam.dummy`, `supervisor.dummy`, `admin.dummy`.
 - `pnpm run db:reset` menghapus file DB development lalu migrasi + seed ulang. Di Docker, restart `app` setelah reset agar proses memakai file baru.
+- Reset ikut menghapus seluruh riwayat `audit_events`. Itu operasi developer sesuai SPEC §7, bukan fitur aplikasi: proteksi append-only berlaku pada lapisan SQL/aplikasi, bukan terhadap akses langsung ke file database.
 - Test memakai SQLite in-memory atau direktori temp OS, bukan database developer.
 
 ## 6. Verifikasi dan smoke test
@@ -116,13 +128,14 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 Perintah dasar:
 
 ```bash
-pnpm run test:frontend # 2 test kontrak klien auth
-pnpm test          # 68 test: auth, session, rate limit, RBAC, guard path+alias, root redirect, regresi
+pnpm run test:frontend # 9 test kontrak klien API/auth/admin
+pnpm test          # 84 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi
 pnpm run lint
 pnpm build
 docker compose config
-docker compose exec app pnpm test     # di container development yang berjalan
 ```
+
+Test dan lint dijalankan dari checkout lokal (butuh devDependency + sumber `apps/web-ele`). Image runtime hanya memasang dependency produksi dan hanya memuat `frontend/dist`, jadi `docker compose exec app pnpm test` bukan cara yang sah untuk memverifikasi suite.
 
 ### Smoke test akses admin (PowerShell)
 
@@ -187,8 +200,17 @@ curl -si http://localhost:3000/admin.html | head -n 3            # 302 ke /login
 | `HEAD /admin.html` (anon / staff / admin) | `302 → /login.html` / `403` / `200`, semuanya `no-store` + `nosniff` |
 | `POST …/decision` | anon `401`; peminjam & admin `403`; staff & supervisor `404 text/plain "Not found"`; semuanya `no-store` |
 | `POST /api/auth/logout` | `200 {"loggedOut":true}` |
+| `GET /api/admin/audit` (anon / staff / admin) | `401 AUTHENTICATION_REQUIRED` / `403 FORBIDDEN` / `200 {"events":[...]}`, semuanya `no-store` |
+| `PATCH /api/admin/users/peminjam.dummy/role` → `STAFF_LAPANGAN` (admin) | `200`, `no-store`, ringkasan user dengan role baru; event `USER_ROLE_UPDATE` bertambah 1 dengan `changes.role.before=UNIT_PEMINJAM`, `after=STAFF_LAPANGAN` |
+| `PATCH` peran yang sama (no-op) | `200`, jumlah event tidak bertambah |
+| `PATCH admin.dummy` → peran lain (Super Admin aktif terakhir) | `409 LAST_SUPER_ADMIN`, `no-store`, tanpa perubahan |
+| `PATCH` oleh staff | `403 FORBIDDEN`, `no-store` |
+| `GET /api/admin/audit?entityType=BOGUS` dan `?entityId=…` tanpa `entityType` | `400 VALIDATION_ERROR`, `no-store` |
+| `POST` / `DELETE /api/admin/audit` | `404` standar |
 
 Verifikasi UI dilakukan di Chrome dan Edge (login keempat peran, halaman admin, logout, kondisi negatif/loading/error/empty/retry, serta lebar mobile dan desktop) dan dilaporkan lulus pada handoff Frontend; hasil di atas adalah pengukuran HTTP saya sendiri pada container Linux.
+
+Trigger append-only diprobe langsung di database container: `UPDATE`, `DELETE`, dan `INSERT OR REPLACE` pada `audit_events` semuanya ditolak `audit_events is append-only`, jumlah baris tidak berubah.
 
 ### Matriks varian path admin (hasil saya jalankan sendiri)
 

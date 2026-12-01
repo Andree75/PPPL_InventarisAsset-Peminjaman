@@ -98,7 +98,7 @@ export const createAuthRouter = (db, options = {}) => {
     .prepare('SELECT id, username, display_name, role, unit_id, password_hash, is_active FROM users WHERE username = ?')
     .get(username);
   const findUserById = (id) => db
-    .prepare('SELECT username, display_name, role, unit_id, is_active FROM users WHERE id = ?')
+    .prepare('SELECT id, username, display_name, role, unit_id, is_active FROM users WHERE id = ?')
     .get(id);
 
   const router = Router();

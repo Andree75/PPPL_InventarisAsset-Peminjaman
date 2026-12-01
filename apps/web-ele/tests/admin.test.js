@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { listAudit, updateRole, validAuditEvent } from '../src/api/core/admin.ts';
+
+const event = {
+  id: '5ce279a5-d789-4fa0-858e-73a4ed06ee87',
+  action: 'USER_ROLE_UPDATE',
+  actor: { username: 'admin.dummy', role: 'SUPER_ADMIN' },
+  entityType: 'USER',
+  entityId: 'user-staff',
+  changes: { role: { before: 'STAFF_LAPANGAN', after: 'SUPERVISOR_SARPRAS' }, unitId: { before: null, after: 'unit-fti' } },
+  createdAt: '2026-12-01T04:00:00.000Z',
+};
+
+test('validAuditEvent accepts the contract, null changes, and rejects malformed events', () => {
+  assert.equal(validAuditEvent(event), true);
+  assert.equal(validAuditEvent({ ...event, changes: { role: { before: 'STAFF_LAPANGAN' } } }), false);
+  assert.equal(validAuditEvent({ ...event, changes: { role: { before: null, after: false } } }), false);
+  assert.equal(validAuditEvent({ ...event, actor: { username: 'admin.dummy', role: 'UNKNOWN' } }), false);
+  assert.equal(validAuditEvent({ ...event, createdAt: 'bukan-waktu' }), false);
+  assert.equal(validAuditEvent(null), false);
+});
+
+test('updateRole sends only the documented role payload', async (t) => {
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    count += 1;
+    assert.equal(url, '/api/admin/users/staff.dummy/role');
+    assert.equal(init.method, 'PATCH');
+    assert.deepEqual(JSON.parse(init.body), { role: 'SUPERVISOR_SARPRAS' });
+    return { ok: true, text: async () => JSON.stringify({ user: { username: 'staff.dummy', role: 'SUPERVISOR_SARPRAS' } }) };
+  });
+  const noOp = updateRole('staff.dummy', 'SUPERVISOR_SARPRAS');
+  const roleChange = updateRole('staff.dummy', 'SUPERVISOR_SARPRAS');
+  await Promise.all([noOp, roleChange]);
+  assert.equal(count, 2);
+});
+
+test('listAudit builds optional filters in memory', async (t) => {
+  let requestedUrl;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requestedUrl = url;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ events: [] }) };
+  });
+  assert.deepEqual(await listAudit('USER', 'user admin'), { events: [] });
+  assert.equal(requestedUrl, '/api/admin/audit?entityType=USER&entityId=user+admin');
+});
+
+test('updateRole preserves the documented LAST_SUPER_ADMIN error', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ error: { code: 'LAST_SUPER_ADMIN', message: 'Minimal satu Super Admin aktif harus tersisa.' } }),
+  }));
+  await assert.rejects(updateRole('admin.dummy', 'STAFF_LAPANGAN'), (error) => {
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'LAST_SUPER_ADMIN');
+    assert.equal(error.message, 'Minimal satu Super Admin aktif harus tersisa.');
+    return true;
+  });
+});
+
+test('apiRequest preserves plain-text server errors from role updates', async (t) => {
+  for (const [status, message] of [[404, 'Not found'], [500, 'Internal server error']]) {
+    t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status, text: async () => message }));
+    await assert.rejects(updateRole('staff.dummy', 'SUPERVISOR_SARPRAS'), (error) => {
+      assert.equal(error.status, status);
+      assert.equal(error.message, message);
+      return true;
+    });
+  }
+});

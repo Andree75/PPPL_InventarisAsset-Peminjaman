@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.3.0
-  description: Kontrak US-00, autentikasi US-01, dan otorisasi US-02; sesi disimpan in-memory untuk development satu proses.
+  version: 0.4.0
+  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, dan audit append-only US-03; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
@@ -82,6 +82,87 @@ paths:
                   users:
                     type: array
                     items: { $ref: '#/components/schemas/AdminUserSummary' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+  /api/admin/users/{username}/role:
+    patch:
+      summary: Ubah peran akun oleh Super Admin; tercatat di audit log (US-03)
+      description: >-
+        Transaksi atomik: UPDATE users.role + INSERT audit_events USER_ROLE_UPDATE.
+        No-op (peran sama) menjawab 200 tanpa event. Menurunkan satu-satunya
+        SUPER_ADMIN aktif ditolak 409 tanpa perubahan. Urutan pemeriksaan 401 → 403 → 404 → validasi body.
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
+      responses:
+        "200":
+          description: Peran tersimpan (atau no-op) dan event audit tercatat bila berubah
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: '#/components/schemas/AdminUserSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404":
+          description: Username tidak ditemukan; body standar text/plain Not found
+          content:
+            text/plain:
+              schema: { type: string, example: Not found }
+        "409": { $ref: '#/components/responses/LastSuperAdmin' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+  /api/admin/audit:
+    get:
+      summary: Baca audit log append-only untuk Super Admin (US-03)
+      description: >-
+        Read-only; tidak ada method tulis pada resource audit. Terurut created_at DESC, id DESC.
+        Filter entityType/entityId opsional; entityId tanpa entityType atau entityType di luar enum = 400.
+      parameters:
+        - name: entityType
+          in: query
+          required: false
+          schema: { type: string, enum: [ASSET, USER] }
+        - name: entityId
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Daftar event audit (boleh kosong)
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditEvent' }
+        "400": { $ref: '#/components/responses/ValidationError' }
         "401": { $ref: '#/components/responses/AuthenticationRequired' }
         "403": { $ref: '#/components/responses/Forbidden' }
   /api/loans/{loanId}/decision:
@@ -182,6 +263,34 @@ components:
           enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
         unitId: { type: [string, 'null'] }
         isActive: { type: boolean }
+    AuditEvent:
+      type: object
+      additionalProperties: false
+      required: [id, action, actor, entityType, entityId, changes, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        action: { type: string, enum: [ASSET_UPDATE, USER_ROLE_UPDATE] }
+        actor:
+          type: object
+          additionalProperties: false
+          required: [username, role]
+          properties:
+            username: { type: string }
+            role:
+              type: string
+              enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
+        entityType: { type: string, enum: [ASSET, USER] }
+        entityId: { type: string }
+        changes:
+          type: object
+          description: 'Per field: {before, after}; null dipertahankan sebagai nilai JSON'
+          additionalProperties:
+            type: object
+            required: [before, after]
+            properties:
+              before: { type: [string, 'null'] }
+              after: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
     LoginResponse:
       type: object
       required: [user]
@@ -264,3 +373,9 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { code: LOGIN_RATE_LIMITED, message: Terlalu banyak percobaan login. Coba lagi nanti. } }
+    LastSuperAdmin:
+      description: Perubahan akan menghapus satu-satunya Super Admin aktif; ditolak tanpa perubahan
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: LAST_SUPER_ADMIN, message: Minimal satu Super Admin harus tersisa. } }

@@ -54,9 +54,19 @@ test('migrate creates the schema once', () => {
   migrate(db);
   migrate(db);
 
-  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM schema_migrations').get().total, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM schema_migrations').get().total, 2);
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name);
-  for (const table of Object.keys(FIXTURE_COUNTS)) assert.ok(tables.includes(table), `missing table ${table}`);
+  for (const table of [...Object.keys(FIXTURE_COUNTS), 'audit_events']) assert.ok(tables.includes(table), `missing table ${table}`);
+  // The append-only guards travel with the migration, not with a one-off script.
+  const triggers = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_events'").all();
+  assert.equal(triggers.length, 3);
+  // A trigger only fires on a matching row, so the append-only check needs one that points at a seeded user.
+  seed(db);
+  db.prepare(
+    `INSERT INTO audit_events (id, action, actor_user_id, actor_username, actor_role, entity_type, entity_id, changes, created_at)
+     VALUES ('evt-1', 'USER_ROLE_UPDATE', 'user-admin', 'admin.dummy', 'SUPER_ADMIN', 'USER', 'user-staff', '{}', '2026-11-01T00:00:00.000Z')`,
+  ).run();
+  assert.throws(() => db.exec('DELETE FROM audit_events'), /append-only/);
   db.close();
 });
 
