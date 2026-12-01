@@ -2,7 +2,7 @@
 
 CampusAsset adalah aplikasi web untuk mengelola siklus hidup aset kampus—registrasi, penempatan, mutasi, peminjaman, pemeliharaan, hingga penghapusan—dengan jejak audit lengkap dan akses berbasis peran. Aplikasi ini menyatukan data aset dengan aturan status yang tegas, peminjaman bebas bentrok, dan riwayat mutasi yang dapat ditelusuri.
 
-Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, dan halaman admin baca-saja dengan akun dummy, serta mengelola data simulasi.
+Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, halaman admin dengan kontrol ubah peran dan audit log baca-saja, akun dummy, serta pengelolaan data simulasi.
 
 > **Simulasi pendidikan:** seluruh akun dan data bersifat fiktif serta tidak menggunakan data pengguna nyata. Peran dan alur dalam aplikasi merupakan simulasi, bukan representasi struktur atau SOP UISI.
 
@@ -42,7 +42,7 @@ cd PPPL_InventarisAsset-Peminjaman
 docker compose up --build -d
 ```
 
-Migrasi dan pengisian data awal berjalan otomatis saat aplikasi pertama kali dimulai. Untuk melihat log:
+Migrasi dan pengisian data awal berjalan otomatis setiap kali aplikasi dimulai (idempoten, data yang sama tidak diduplikasi). Untuk melihat log:
 
 ```bash
 docker compose logs -f app
@@ -68,7 +68,7 @@ Buka **http://localhost:3000**. Server langsung mengarahkan Anda: tanpa sesi akt
 | Alamat utama | `http://localhost:3000/` | Mengarahkan ke login (belum masuk) atau dashboard (sudah masuk) |
 | Login | `http://localhost:3000/login.html` | Masuk dengan akun dummy |
 | Dashboard | `http://localhost:3000/dashboard.html` | Profil akun dan fitur yang tersedia untuk peran Anda |
-| Halaman admin | `http://localhost:3000/admin.html` | Ringkasan daftar akun, hanya untuk Super Admin (baca-saja) |
+| Halaman admin | `http://localhost:3000/admin.html` | Daftar akun, ubah peran, dan audit log baca-saja; hanya untuk Super Admin |
 | Health check | `http://localhost:3000/api/health` | Status aplikasi dan database |
 
 Setelah login berhasil, dashboard menampilkan nama dan peran akun. Baris **Unit** hanya muncul untuk akun yang memiliki unit—`admin.dummy` tidak memiliki unit sehingga baris itu disembunyikan. Super Admin melihat panel **Kelola akun** berisi tautan ke halaman admin; peran lain melihat pesan bahwa fitur perannya tersedia pada story berikutnya. Gunakan tombol **Keluar** untuk mengakhiri sesi dan kembali ke halaman login.
@@ -97,9 +97,11 @@ Otorisasi diperiksa di server pada setiap request memakai peran akun dari databa
 | Halaman / aksi | Unit Peminjam | Staf Lapangan | Supervisor Sarpras | Super Admin |
 |---|---:|---:|---:|---:|
 | Login, dashboard, dan sesi sendiri | ✅ | ✅ | ✅ | ✅ |
-| Halaman admin dan daftar akun (baca-saja) | ❌ | ❌ | ❌ | ✅ |
+| Halaman admin, daftar akun, ubah peran, dan audit log | ❌ | ❌ | ❌ | ✅ |
 
-**Halaman admin** menampilkan username, nama, peran, unit, dan status aktif seluruh akun. Datanya diambil setelah halaman terbuka; HTML awal tidak memuat daftar akun maupun kredensial. Tidak ada tombol tambah/ubah/hapus akun pada tahap ini.
+**Halaman admin** menampilkan username, nama, peran, unit, dan status aktif seluruh akun. Datanya diambil setelah halaman terbuka; HTML awal tidak memuat daftar akun maupun kredensial. Super Admin dapat mengubah peran akun lain lewat pilihan peran per baris, dan membaca **Audit log** di bagian bawah halaman. Audit log bersifat baca-saja: tidak ada tombol untuk mengubah atau menghapusnya, dan server tidak menyediakan rute untuk itu. Pada tahap ini belum ada tambah/hapus akun maupun penonaktifan akun lewat aplikasi.
+
+**Ubah peran** hanya boleh oleh Super Admin. Peran baru langsung berlaku pada request berikutnya tanpa login ulang, dan sistem menolak perubahan yang menghabiskan Super Admin aktif terakhir. Setiap perubahan peran tercatat otomatis di audit log bersama pelaku, waktu, dan nilai sebelum–sesudah.
 
 Keputusan peminjaman belum berfungsi pada tahap ini (menunggu US-09). Matriks rute lengkap, kode status, dan catatan keamanan ada di [`docs/architecture.md`](docs/architecture.md).
 
@@ -111,12 +113,22 @@ Keputusan peminjaman belum berfungsi pada tahap ini (menunggu US-09). Matriks ru
 4. Buka langsung `http://localhost:3000/admin.html`. Server menjawab **403** dengan halaman "Akses ditolak" dan tautan kembali ke dashboard—bukan halaman admin.
 5. Tanpa login (jendela privat atau setelah keluar), buka alamat yang sama. Server mengalihkan ke `/login.html`.
 
-Daftar akun hanya berisi field publik (username, nama, peran, unit, status aktif); tidak ada password, email, maupun ID internal. Halaman admin disimpan di luar static root (`frontend/dist/private/admin.html`, disalin dari `apps/web-ele/admin.html` saat build) dan hanya dikirim setelah pemeriksaan peran, sehingga varian penulisan path maupun alias nama file berakhir `404`. Detail perilaku dan matriks pengujian ada di **[`docs/architecture.md`](docs/architecture.md)**.
+Daftar akun hanya berisi field publik (username, nama, peran, unit, status aktif); tidak ada password, email, maupun ID internal. Halaman admin disimpan di luar static root (`frontend/dist/private/admin.html`, hasil build dari `apps/web-ele/admin.html`) dan hanya dikirim setelah pemeriksaan peran: varian penulisan path admin tetap dijaga (anon dialihkan ke login, non-admin ditolak), sedangkan alias nama file dan path turunan seperti `/admin.html/…` berakhir `404`. Detail perilaku dan matriks pengujian ada di **[`docs/architecture.md`](docs/architecture.md)**.
+
+### Mencoba ubah peran dan audit log
+
+1. Masuk sebagai `admin.dummy`, lalu buka halaman admin.
+2. Pada baris `peminjam.dummy`, pilih peran lain dan tekan **Simpan peran**. Baris berubah dan tabel **Audit log** di bawahnya menampilkan satu entri baru berisi pelaku `admin.dummy`, aksi **Perubahan peran pengguna**, dan nilai sebelum–sesudah.
+3. Coba ubah peran `admin.dummy` (Super Admin aktif terakhir). Server menolak dengan pesan bahwa minimal satu Super Admin harus tersisa; tidak ada entri audit baru.
+4. Filter audit log memakai **Jenis entitas** `USER` atau `ASSET`, dan opsional **ID entitas**.
+
+Audit log tidak dapat diubah atau dihapus dari aplikasi. Reset database development menghapus seluruh isinya—itu operasi developer, bukan fitur aplikasi (lihat bagian *Mengelola data awal*).
 
 ### Batas tahap saat ini
 
-- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, dan ringkasan akun baca-saja. Registrasi aset, peminjaman, persetujuan, pemeliharaan, dan audit log belum ada; aplikasi ini belum siap produksi.
-- **Halaman admin hanya baca-saja.** Tidak ada CRUD akun, ubah peran, atau nonaktifkan akun lewat aplikasi (US-03).
+- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, halaman admin (daftar akun, ubah peran, audit log baca-saja), dan fondasi audit log. Registrasi aset, peminjaman, persetujuan, pemeliharaan, dan halaman riwayat aset belum ada; aplikasi ini belum siap produksi.
+- **Halaman admin belum lengkap.** Tidak ada tambah/hapus akun maupun penonaktifan akun lewat aplikasi. Audit log hanya bisa dibaca, bukan diubah atau dihapus.
+- **Reset menghapus audit.** `pnpm run db:reset` (atau reset di Docker) mengosongkan database development termasuk seluruh audit log. Itu operasi developer, bukan fitur aplikasi.
 - **Peran bukan kepemilikan.** Staf Lapangan dan Supervisor Sarpras belum boleh memutuskan peminjaman apa pun; batas itu baru ditegakkan di US-09.
 - **Tampilan Vue/Vben aktif.** Login memakai referensi thumbnail Figma dua panel; dashboard dan admin memakai fondasi Vue Vben Admin v5.5.9. Fitur inventaris dan peminjaman tetap belum diaktifkan.
 - **Satu proses saja.** Sesi dan penghitung login disimpan di memori proses, sehingga semua sesi berakhir saat server/container dimulai ulang dan tidak dibagi antar-instance. Deployment produksi membutuhkan session store bersama dan HTTPS.
@@ -124,8 +136,8 @@ Daftar akun hanya berisi field publik (username, nama, peran, unit, status aktif
 ## Memverifikasi instalasi
 
 ```bash
-pnpm run test:frontend # 2 test kontrak klien auth
-pnpm test            # 68 test backend
+pnpm run test:frontend # 9 test kontrak klien API/auth/admin
+pnpm test            # 82 test backend
 pnpm run lint
 pnpm build
 docker compose config
@@ -135,12 +147,12 @@ Test memakai database sementara sehingga tidak menyentuh data developer. Untuk s
 
 ## Arsitektur singkat
 
-CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; URL existing tetap dipertahankan. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
+CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; URL existing tetap dipertahankan. Perubahan data penting—dimulai dari perubahan peran akun—dicatat ke tabel `audit_events` yang append-only dalam transaksi yang sama dengan perubahannya. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
 
 ```
 apps/web-ele/           sumber aplikasi Vue, router, views, store, entry HTML
 packages/ internal/     fondasi Vue Vben Admin v5.5.9 (MIT)
-backend/src/            server.js · app.js · config.js · auth/ · db/
+backend/src/            server.js · app.js · config.js · audit.js · auth/ · db/
 scripts/build-frontend.js  memisahkan output publik dan private
 frontend/dist/pages/    login · dashboard · aset publik (static root)
 frontend/dist/private/  admin.html (hanya lewat route Super Admin)
@@ -187,13 +199,13 @@ Perintah berikut aman diulang tanpa menduplikasi data:
 # Node.js lokal
 pnpm run seed
 
-# Docker
+# Docker (gambar harus hasil `docker compose up --build`, dan butuh akses registry saat pertama dipanggil)
 docker compose exec app pnpm run seed
 ```
 
 ### Mengembalikan database ke kondisi awal
 
-> **Perhatian:** reset menghapus database development, termasuk seluruh perubahan data lokal, kemudian membuat ulang data simulasi.
+> **Perhatian:** reset menghapus database development, termasuk seluruh perubahan data lokal **dan seluruh audit log**, kemudian membuat ulang data simulasi.
 
 Hentikan server Node.js lokal sebelum menjalankan reset:
 
@@ -202,11 +214,12 @@ pnpm run db:reset
 pnpm run dev
 ```
 
-Untuk Docker:
+Untuk Docker, hentikan container dulu agar proses tidak menulis ke database yang sudah dihapus:
 
 ```bash
-docker compose exec app pnpm run db:reset
-docker compose restart app
+docker compose stop app
+docker compose run --rm app pnpm run db:reset
+docker compose start app
 ```
 
 ## Menghentikan aplikasi
