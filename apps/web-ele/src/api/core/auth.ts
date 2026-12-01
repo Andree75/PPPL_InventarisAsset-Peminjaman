@@ -28,9 +28,15 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
       ...init?.headers,
     },
   });
-  const body = await response.json().catch(() => null);
+  const text = await response.text().catch(() => '');
+  let body: any = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = text;
+  }
   if (!response.ok) {
-    const message = body?.error?.message || 'Permintaan tidak dapat diproses. Silakan coba lagi.';
+    const message = body?.error?.message || (typeof body === 'string' && body) || 'Permintaan tidak dapat diproses. Silakan coba lagi.';
     throw new ApiError(message, response.status, body?.error?.code);
   }
   return body as T;
