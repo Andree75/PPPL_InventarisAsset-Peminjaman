@@ -45,7 +45,7 @@ Semua respons route baru `Cache-Control: no-store`; error memakai envelope `{err
 
 - Body tepat `{"role": "<enum 4 peran>"}`; field ekstra/tipe salah → `400 VALIDATION_ERROR`.
 - Username tidak ditemukan → `404` standar.
-- Menurunkan/mengubah peran satu-satunya `SUPER_ADMIN` aktif → `409 LAST_SUPER_ADMIN`, pesan `Minimal satu Super Admin aktif harus tersisa.`, tanpa perubahan/log.
+- Menurunkan/mengubah peran satu-satunya `SUPER_ADMIN` aktif → `409 LAST_SUPER_ADMIN`, pesan `Minimal satu Super Admin harus tersisa.`, tanpa perubahan/log.
 - Nilai sama dengan peran sekarang → `200` dengan ringkasan user, tanpa event (no-op).
 - Sukses → `200 {"user": AdminUserSummary}`; transaksi menulis `users.role`, `updated_at`, dan event `USER_ROLE_UPDATE` (`entity_type USER`, `entity_id` = id user, `changes {"role":{"before","after"}}`). Perubahan berlaku pada request berikutnya lewat `resolveSession` existing.
 

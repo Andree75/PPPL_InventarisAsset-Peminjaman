@@ -378,4 +378,4 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
-          example: { error: { code: LAST_SUPER_ADMIN, message: Minimal satu Super Admin aktif harus tersisa. } }
+          example: { error: { code: LAST_SUPER_ADMIN, message: Minimal satu Super Admin harus tersisa. } }
