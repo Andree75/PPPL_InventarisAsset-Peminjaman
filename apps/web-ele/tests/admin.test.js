@@ -37,19 +37,28 @@ test('updateRole sends only the documented role payload', async (t) => {
   assert.equal(count, 2);
 });
 
-test('listAudit builds optional filters in memory and preserves 409 server errors', async (t) => {
+test('listAudit builds optional filters in memory', async (t) => {
   let requestedUrl;
   t.mock.method(globalThis, 'fetch', async (url) => {
     requestedUrl = url;
-    return { ok: false, status: 409, text: async () => JSON.stringify({ error: { code: 'LAST_SUPER_ADMIN', message: 'Minimal satu Super Admin aktif harus tersisa.' } }) };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ events: [] }) };
   });
-  await assert.rejects(listAudit('USER', 'user admin'), (error) => {
+  assert.deepEqual(await listAudit('USER', 'user admin'), { events: [] });
+  assert.equal(requestedUrl, '/api/admin/audit?entityType=USER&entityId=user+admin');
+});
+
+test('updateRole preserves the documented LAST_SUPER_ADMIN error', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ error: { code: 'LAST_SUPER_ADMIN', message: 'Minimal satu Super Admin aktif harus tersisa.' } }),
+  }));
+  await assert.rejects(updateRole('admin.dummy', 'STAFF_LAPANGAN'), (error) => {
     assert.equal(error.status, 409);
     assert.equal(error.code, 'LAST_SUPER_ADMIN');
     assert.equal(error.message, 'Minimal satu Super Admin aktif harus tersisa.');
     return true;
   });
-  assert.equal(requestedUrl, '/api/admin/audit?entityType=USER&entityId=user+admin');
 });
 
 test('apiRequest preserves plain-text server errors from role updates', async (t) => {

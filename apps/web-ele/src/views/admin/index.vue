@@ -3,6 +3,7 @@ import { nextTick, onMounted, ref } from 'vue';
 
 import { apiRequest, ApiError, roleNames, validUser, type User } from '#/api/core/auth';
 import { listAudit, updateRole, validAuditEvent, type AuditEvent, type AuditValue } from '#/api/core/admin';
+import { createAuditLoader } from '#/api/core/audit-loader';
 
 const users = ref<User[]>([]);
 const loading = ref(true);
@@ -90,21 +91,18 @@ async function saveRole(user: User) {
   }
 }
 
-async function loadAudit(focusResults = false) {
-  if (auditLoading.value && auditLoaded.value) return;
+const loadAudit = createAuditLoader(async () => {
+  const entityType = filterType.value;
+  const entityId = filterId.value.trim();
   auditLoading.value = true;
   auditLoaded.value = false;
   auditError.value = '';
   events.value = [];
   try {
-    const body = await listAudit(filterType.value, filterId.value.trim());
+    const body = await listAudit(entityType, entityId);
     if (!Array.isArray(body.events) || !body.events.every(validAuditEvent)) throw new Error('Invalid audit list');
     events.value = body.events;
     auditLoaded.value = true;
-    if (focusResults) {
-      await nextTick();
-      auditHeading.value?.focus();
-    }
   } catch (cause) {
     if (redirectOn401(cause)) return;
     auditError.value = cause instanceof ApiError ? cause.message : 'Audit log tidak dapat dimuat. Silakan coba lagi.';
@@ -115,6 +113,12 @@ async function loadAudit(focusResults = false) {
   } finally {
     auditLoading.value = false;
   }
+});
+
+async function applyAuditFilter() {
+  await loadAudit();
+  await nextTick();
+  auditHeading.value?.focus();
 }
 
 function formatTime(value: string) {
@@ -169,7 +173,7 @@ onMounted(() => {
 
   <section class="panel audit-panel" aria-labelledby="audit-heading" :aria-busy="auditLoading">
     <h2 id="audit-heading" ref="auditHeading" tabindex="-1">Audit log</h2>
-    <form class="audit-filter" @submit.prevent="loadAudit(true)">
+    <form class="audit-filter" @submit.prevent="applyAuditFilter">
       <div>
         <label for="audit-entity-type">Jenis entitas</label>
         <select id="audit-entity-type" v-model="filterType" :disabled="auditLoading">
@@ -186,7 +190,7 @@ onMounted(() => {
       {{ auditLoading ? 'Memuat audit log…' : auditLoaded ? `${events.length} peristiwa ditampilkan.` : '' }}
     </p>
     <p v-show="auditError" id="audit-error" ref="auditErrorMessage" class="status error-message" role="alert" aria-atomic="true" tabindex="-1">{{ auditError }}</p>
-    <button v-show="auditError && !auditLoading" id="audit-retry-button" ref="auditRetryButton" type="button" :disabled="auditLoading" @click="loadAudit(true)">Coba lagi</button>
+    <button v-show="auditError && !auditLoading" id="audit-retry-button" ref="auditRetryButton" type="button" :disabled="auditLoading" @click="applyAuditFilter">Coba lagi</button>
     <template v-if="auditLoaded">
       <p v-if="events.length === 0" id="audit-empty-state" class="empty-state">Belum ada peristiwa audit untuk ditampilkan.</p>
       <div v-else id="audit-table-region" class="table-scroll" tabindex="0" role="region" aria-label="Audit log, dapat digulir horizontal">
