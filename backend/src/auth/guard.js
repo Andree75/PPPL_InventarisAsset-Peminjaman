@@ -4,6 +4,9 @@
 const MESSAGES = {
   AUTHENTICATION_REQUIRED: 'Silakan login terlebih dahulu.',
   FORBIDDEN: 'Anda tidak memiliki akses ke fitur ini.',
+  LAST_SUPER_ADMIN: 'Minimal satu Super Admin harus tersisa.',
+  // Same wording as the login route (auth/routes.js), so one contract message describes both.
+  UNSUPPORTED_MEDIA_TYPE: 'Content-Type harus application/json.',
 };
 
 // JSON envelope matching the US-01 error shape; every protected answer is uncacheable (SPEC §3).

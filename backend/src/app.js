@@ -1,6 +1,8 @@
 import { basename, dirname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay, clearTimeout } from 'node:timers';
 import express from 'express';
+import { createAuditLog, nowIso } from './audit.js';
 import { createRoleGuards, denyJson } from './auth/guard.js';
 import { createAuthRouter } from './auth/routes.js';
 
@@ -8,6 +10,28 @@ const defaultPagesDir = join(dirname(fileURLToPath(import.meta.url)), '../../fro
 
 // Shared 404 body, also used by the not-yet-implemented decision route (T-201).
 const notFound = (request, response) => response.status(404).type('text/plain').send('Not found');
+export { notFound };
+
+const ROLES = ['STAFF_LAPANGAN', 'UNIT_PEMINJAM', 'SUPERVISOR_SARPRAS', 'SUPER_ADMIN'];
+const ENTITY_TYPES = ['ASSET', 'USER'];
+// Query filters and role bodies are bounded so a crafted request cannot force large work per call.
+const MAX_PARAM_LENGTH = 128;
+const MAX_BODY_BYTES = 16 * 1024;
+const INITIAL_ROLE = 'SUPER_ADMIN';
+
+// Same envelope and message as the US-01/US-02 validation answers.
+const invalid = (response) =>
+  response.status(400).set('Cache-Control', 'no-store')
+    .json({ error: { code: 'VALIDATION_ERROR', message: 'Body request tidak valid.' } });
+
+// Public account summary shared with GET /api/admin/users (SPEC §4): no id, email or password hash.
+const adminUserSummary = (row) => ({
+  username: row.username,
+  displayName: row.display_name,
+  role: row.role,
+  unitId: row.unit_id,
+  isActive: row.is_active === 1,
+});
 
 // serve-static decodes the URL path and then normalises it as `normalize('.' + sep + decoded)` (send/index.js),
 // and answers 400 for malformed or NUL paths and 403 for anything landing above its root. The guard must reach
@@ -34,6 +58,169 @@ function staticTarget(urlPath) {
 
 // True only when serve-static would actually open the admin shell for this path.
 const isAdminShellPath = (urlPath) => staticTarget(urlPath).file?.toLowerCase() === ADMIN_SHELL;
+
+// GET /api/admin/audit. Mount behind `requireRole(denyJson, 'SUPER_ADMIN')`; read-only, so no write method exists.
+export function auditRoute(db) {
+  const audit = createAuditLog(db);
+  return function listAudit(request, response) {
+    // Express 5 turns a repeated parameter into an array; that is not the documented single-valued filter, so it
+    // is rejected rather than silently passed to SQL.
+    const scalar = (value) => value === undefined || typeof value === 'string';
+    const { entityType, entityId } = request.query;
+    const valid = scalar(entityType) && scalar(entityId) &&
+      (entityType === undefined || ENTITY_TYPES.includes(entityType)) &&
+      (entityId === undefined || entityId.length <= MAX_PARAM_LENGTH) &&
+      // entityId alone cannot be listed: the contract always names the entity type (SPEC §4).
+      (entityId === undefined || entityType !== undefined);
+    if (!valid) return invalid(response);
+    response.set('Cache-Control', 'no-store');
+    return response.json({ events: audit.list({ entityType, entityId }) });
+  };
+}
+
+// A client that trickles its body must not hold the request open until the socket times out.
+const BODY_TIMEOUT_MS = 10_000;
+
+// fetch() sends `Content-Length: 0` when there is no body, and chunked when there is one (same rule as auth).
+const hasBody = (request) =>
+  Number(request.get('content-length') ?? 0) > 0 ||
+  /^(chunked|gzip|deflate|br)$/i.test(request.get('transfer-encoding') ?? '');
+
+// SPEC §4: a body-carrying request must be JSON. JSON types are lowercase by convention, and a client sending
+// anything else (e.g. `Application/JSON`) does not get its request read as JSON.
+const unsupportedType = (request) =>
+  hasBody(request) && !request.is('application/json') && !request.is('application/*+json');
+
+// A parser that returns without consuming the body (non-JSON, or nothing to read) never calls back, so the
+// caller waits for 'end' instead. The stream is always read to the end so the connection is never left open.
+function answerAfterBody(request, response, answer) {
+  let settled = false;
+  function settle(fn) {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    request.removeListener('end', onEnd);
+    request.removeListener('error', onEnd);
+    request.removeListener('aborted', onEnd);
+    fn();
+  }
+  function onEnd() {
+    settle(answer);
+  }
+  const timer = delay(onEnd, BODY_TIMEOUT_MS);
+  timer.unref();
+  request.once('end', onEnd);
+  request.once('error', onEnd);
+  request.once('aborted', onEnd);
+  request.resume();
+}
+
+// PATCH /api/admin/users/:username/role. Mount behind `requireRole(denyJson, 'SUPER_ADMIN')`; the session checks
+// are repeated here because the contract's order is 401 -> 403 -> 404 -> body checks.
+export function patchRoleRoute(db) {
+  const audit = createAuditLog(db);
+  const roleBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function patchRole(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (request.user.role !== 'SUPER_ADMIN') return denyJson(response, 403, 'FORBIDDEN');
+
+    // The username decides 404 before any body rule; the lookup happens before the stream is touched, and the
+    // handler answers once, after onBody.
+    const current = db.prepare('SELECT * FROM users WHERE username = ?').get(request.params.username);
+    if (!current) return notFound(request, response);
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      // Not parsed at all: wait until the bytes are consumed so nothing is left to send afterwards.
+      return answerAfterBody(request, response, onBody);
+    }
+    // The strict parser throws synchronously for a null/primitive body, so the call itself is guarded.
+    try {
+      roleBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    // A parser that already answered (413 is answered while reading) wins; nothing is left to send.
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      // Called from the parser callback and from 'end', so it must never answer twice.
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const role = request.body?.role;
+      const valid = request.body !== null && typeof request.body === 'object' && !Array.isArray(request.body) &&
+        Object.keys(request.body).every((field) => field === 'role') &&
+        typeof role === 'string' && ROLES.includes(role);
+      if (!valid) return invalid(response);
+
+      // A no-op answers 200 and writes nothing: no event, no updated_at change (SPEC §4). It is decided before the
+      // 409 so keeping the last Super Admin as Super Admin is never treated as removing them.
+      if (current.role === role) {
+        response.set('Cache-Control', 'no-store');
+        return response.json({ user: adminUserSummary(current) });
+      }
+
+      const activeAdmins = db.prepare(
+        "SELECT COUNT(*) AS total FROM users WHERE role = 'SUPER_ADMIN' AND is_active = 1",
+      ).get().total;
+      // Losing the last active Super Admin would lock out every future role change, with no way back.
+      if (current.role === INITIAL_ROLE && current.is_active === 1 && activeAdmins <= 1) {
+        return denyJson(response, 409, 'LAST_SUPER_ADMIN');
+      }
+
+      // One timestamp for the row and its event; the audit insert shares this transaction, so a failure undoes
+      // the role change and answers 500. unit_id and every other column are deliberately left untouched.
+      const createdAt = nowIso();
+      try {
+        audit.withAudit(() => {
+          db.prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(role, createdAt, current.id);
+          audit.append({
+            action: 'USER_ROLE_UPDATE',
+            actor: request.user,
+            entityType: 'USER',
+            entityId: current.id,
+            changes: { role: { before: current.role, after: role } },
+            createdAt,
+          });
+        });
+      } catch {
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+
+      response.set('Cache-Control', 'no-store');
+      return response.json({ user: adminUserSummary({ ...current, role }) });
+    }
+  };
+}
+
+// Body errors from the bounded JSON parser: oversize 413, malformed 400. Answers before the generic 500 so a bad
+// body is never reported as a server fault. A function, not an arrow: Express only treats 4-argument ones as
+// error handlers.
+export function bodyErrors(error, request, response, next) {
+  if (!error) return next();
+  if (error.status === 413) {
+    return response.status(413).set('Cache-Control', 'no-store')
+      .json({ error: { code: 'VALIDATION_ERROR', message: 'Body request tidak valid.' } });
+  }
+  if (error.status >= 400 && error.status < 500) return invalid(response);
+  return next(error);
+}
 
 export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.env.NODE_ENV } = {}) {
   const app = express();
@@ -79,6 +266,10 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
     });
   });
 
+  // US-03. Only GET is mounted on the audit log, so every write method falls through to the standard 404.
+  app.patch('/api/admin/users/:username/role', requireRole(denyJson, 'SUPER_ADMIN'), patchRoleRoute(db));
+  app.get('/api/admin/audit', requireRole(denyJson, 'SUPER_ADMIN'), auditRoute(db));
+
   // Decision 404 keeps the standard status/body but must not be cached (SPEC §3).
   app.post(
     '/api/loans/:loanId/decision',
@@ -123,6 +314,9 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
   });
 
   app.use(express.static(pagesDir));
+
+  // A malformed or oversize body stays a 4xx answer, never the generic 500 below.
+  app.use(bodyErrors);
 
   app.use(notFound);
 
