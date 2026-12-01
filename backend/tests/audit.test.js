@@ -144,6 +144,50 @@ function streamedPatch(baseUrl, cookie, body) {
 
 const eventCount = (db) => db.prepare('SELECT COUNT(*) AS total FROM audit_events').get().total;
 const userRow = (db, username) => db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+const activeAdmins = (db) =>
+  db.prepare("SELECT COUNT(*) AS total FROM users WHERE role = 'SUPER_ADMIN' AND is_active = 1").get().total;
+
+// Sends the request line and headers plus the first `head` bytes of the body, then leaves the rest unwritten
+// until release(). `connected` resolves once that first write is flushed, so the caller can change state inside
+// the server's window without guessing with a sleep. Chunked framing means no Content-Length is needed.
+function heldPatch(baseUrl, cookie, username, body, headLength = 20) {
+  const { hostname, port } = new URL(baseUrl);
+  const { promise, resolve } = Promise.withResolvers();
+  const connected = Promise.withResolvers();
+  const socket = net.connect(Number(port), hostname);
+  let text = '';
+  const timer = setTimeout(() => {
+    socket.destroy();
+    resolve({ status: 'timeout', body: '' });
+  }, 5000);
+  socket.on('data', (chunk) => { text += chunk; });
+  socket.on('end', () => {
+    clearTimeout(timer);
+    resolve({ status: Number(text.split(' ')[1]), body: text.slice(text.indexOf('\r\n\r\n') + 4) });
+  });
+  socket.on('error', (error) => {
+    clearTimeout(timer);
+    resolve({ status: error.message, body: '' });
+  });
+  const head = body.slice(0, headLength);
+  socket.write(
+    `PATCH /api/admin/users/${encodeURIComponent(username)}/role HTTP/1.1\r\nHost: 127.0.0.1\r\n`
+    + `Connection: close\r\nCookie: ${cookie}\r\nContent-Type: application/json\r\n`
+    + `Transfer-Encoding: chunked\r\n\r\n${head.length.toString(16)}\r\n${head}\r\n`,
+    () => connected.resolve(),
+  );
+  return {
+    connected: connected.promise,
+    // Sends the rest once, then the terminating chunk; resolves with the answer.
+    release: () => {
+      const tail = body.slice(headLength);
+      socket.write(`${tail.length.toString(16)}\r\n${tail}\r\n0\r\n\r\n`);
+      return promise;
+    },
+    // Safety net for an assertion that fails while the body is still held, so the server is never left waiting.
+    close: () => socket.destroy(),
+  };
+}
 
 // A successful role change is the only way this story creates a USER event.
 test('the real app mounts the role and audit routes behind the guard', async () => {
@@ -534,6 +578,88 @@ test('a non-JSON body answers 415 after 401, 403 and 404, and never hangs', asyn
     // Nothing above wrote anything.
     assert.equal(eventCount(db), 0);
     assert.equal(userRow(db, 'peminjam.dummy').role, 'UNIT_PEMINJAM');
+  });
+});
+
+test('a held role-change body is judged against the row as it is now, not as it was on arrival', async () => {
+  // SEC-30: the target row was read before the body arrived, so a slow body let another request change it in
+  // between. Both harms are asserted: the guard must still fire, and the audit must record the real before-value.
+  await withAuditServer(async ({ baseUrl, db }) => {
+    const admin = await relogin(baseUrl, 'admin.dummy');
+    assert.equal(activeAdmins(db), 1, 'admin.dummy is the only active Super Admin at the start');
+
+    // Hold a demotion of staff.dummy while only its first 20 bytes are delivered.
+    const body = JSON.stringify({ role: 'SUPERVISOR_SARPRAS' });
+    const held = heldPatch(baseUrl, admin, 'staff.dummy', body);
+    await held.connected;
+
+    // Inside the window: staff becomes Super Admin, then the only original admin steps down. Staff is now the
+    // sole active Super Admin, so the held demotion must be refused.
+    assert.equal((await changeRole(baseUrl, admin, 'staff.dummy', { role: 'SUPER_ADMIN' })).status, 200);
+    assert.equal((await changeRole(baseUrl, admin, 'admin.dummy', { role: 'STAFF_LAPANGAN' })).status, 200);
+    assert.equal(activeAdmins(db), 1);
+    const eventsBeforeRelease = eventCount(db);
+    assert.equal(eventsBeforeRelease, 2);
+
+    let answer;
+    try {
+      answer = await held.release();
+    } finally {
+      held.close();
+    }
+
+    assert.notEqual(answer.status, 'timeout', 'the held request must be answered');
+    assert.equal(answer.status, 409, 'the stale row must not let the last Super Admin be demoted');
+    assert.deepEqual(JSON.parse(answer.body), {
+      error: { code: 'LAST_SUPER_ADMIN', message: 'Minimal satu Super Admin harus tersisa.' },
+    });
+    assert.equal(activeAdmins(db), 1, 'one active Super Admin must remain');
+    assert.equal(userRow(db, 'staff.dummy').role, 'SUPER_ADMIN');
+    assert.equal(eventCount(db), eventsBeforeRelease, 'a refused change writes no event');
+  });
+});
+
+test('a held no-op body answers with and audits the current role, not the stale one', async () => {
+  await withAuditServer(async ({ baseUrl, db }) => {
+    const admin = await relogin(baseUrl, 'admin.dummy');
+    // The body matches the role staff has on arrival, so stale code takes the no-op path and writes nothing.
+    const body = JSON.stringify({ role: 'STAFF_LAPANGAN' });
+    const held = heldPatch(baseUrl, admin, 'staff.dummy', body);
+    await held.connected;
+
+    assert.equal((await changeRole(baseUrl, admin, 'staff.dummy', { role: 'SUPERVISOR_SARPRAS' })).status, 200);
+    const changed = userRow(db, 'staff.dummy');
+    assert.equal(changed.role, 'SUPERVISOR_SARPRAS');
+    assert.equal(eventCount(db), 1);
+
+    let answer;
+    try {
+      answer = await held.release();
+    } finally {
+      held.close();
+    }
+
+    assert.notEqual(answer.status, 'timeout', 'the held request must be answered');
+    assert.equal(answer.status, 200);
+    // It is a real change now, so it must be applied and audited against the current row.
+    assert.deepEqual((JSON.parse(answer.body)).user, {
+      username: 'staff.dummy',
+      displayName: 'Akun Dummy Staff',
+      role: 'STAFF_LAPANGAN',
+      unitId: 'unit-sarpras',
+      isActive: true,
+    });
+    assert.equal(eventCount(db), 2, 'the stale no-op path would write no event');
+    // Both writes can share a millisecond, so created_at does not order them reliably; look for the event by
+    // what it records instead of assuming which is "latest".
+    const events = db.prepare("SELECT changes FROM audit_events WHERE entity_type = 'USER'").all()
+      .map((event) => JSON.parse(event.changes));
+    assert.ok(
+      events.some((changes) => JSON.stringify(changes) === JSON.stringify({ role: { before: 'SUPERVISOR_SARPRAS', after: 'STAFF_LAPANGAN' } })),
+      `expected the held request's event, got ${JSON.stringify(events)}`,
+    );
+    // updated_at is not compared: two writes can land in the same millisecond, and the event above already proves
+    // the held request really wrote the row.
   });
 });
 

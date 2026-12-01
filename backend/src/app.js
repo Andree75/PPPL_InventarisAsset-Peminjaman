@@ -125,10 +125,11 @@ export function patchRoleRoute(db) {
     if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
     if (request.user.role !== 'SUPER_ADMIN') return denyJson(response, 403, 'FORBIDDEN');
 
-    // The username decides 404 before any body rule; the lookup happens before the stream is touched, and the
-    // handler answers once, after onBody.
-    const current = db.prepare('SELECT * FROM users WHERE username = ?').get(request.params.username);
-    if (!current) return notFound(request, response);
+    // The username decides 404 before any body rule. Only existence is established here: the row is re-read after
+    // the body is parsed, because a slow body leaves the whole window below open to other requests (SEC-30).
+    if (!db.prepare('SELECT 1 AS found FROM users WHERE username = ?').get(request.params.username)) {
+      return notFound(request, response);
+    }
 
     let bodySettled = false;
     let bodyError = null;
@@ -167,6 +168,13 @@ export function patchRoleRoute(db) {
         Object.keys(request.body).every((field) => field === 'role') &&
         typeof role === 'string' && ROLES.includes(role);
       if (!valid) return invalid(response);
+
+      // Read the row now, not at lookup time: everything below runs synchronously, so the row, the active-admin
+      // count and the audited write cannot be separated by another request (SEC-30).
+      // Read the row now, not at lookup time: everything below runs synchronously, so the row, the active-admin
+      // count and the audited write cannot be separated by another request (SEC-30).
+      const current = db.prepare('SELECT * FROM users WHERE username = ?').get(request.params.username);
+      if (!current) return notFound(request, response);
 
       // A no-op answers 200 and writes nothing: no event, no updated_at change (SPEC §4). It is decided before the
       // 409 so keeping the last Super Admin as Super Admin is never treated as removing them.
