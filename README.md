@@ -137,7 +137,7 @@ Audit log tidak dapat diubah atau dihapus dari aplikasi. Reset database developm
 
 ```bash
 pnpm run test:frontend # 9 test kontrak klien API/auth/admin
-pnpm test            # 82 test backend
+pnpm test            # 84 test backend
 pnpm run lint
 pnpm build
 docker compose config

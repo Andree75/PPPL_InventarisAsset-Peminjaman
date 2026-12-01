@@ -129,7 +129,7 @@ Perintah dasar:
 
 ```bash
 pnpm run test:frontend # 9 test kontrak klien API/auth/admin
-pnpm test          # 82 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi
+pnpm test          # 84 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi
 pnpm run lint
 pnpm build
 docker compose config
