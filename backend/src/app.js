@@ -171,8 +171,6 @@ export function patchRoleRoute(db) {
 
       // Read the row now, not at lookup time: everything below runs synchronously, so the row, the active-admin
       // count and the audited write cannot be separated by another request (SEC-30).
-      // Read the row now, not at lookup time: everything below runs synchronously, so the row, the active-admin
-      // count and the audited write cannot be separated by another request (SEC-30).
       const current = db.prepare('SELECT * FROM users WHERE username = ?').get(request.params.username);
       if (!current) return notFound(request, response);
 
