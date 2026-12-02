@@ -11,7 +11,17 @@
 | `layouts/basic.vue` | 3 (tombol Keluar pakai ikon) |
 | `styles.css` | +32 (hierarki tombol Element Plus, warna teks tag, focus-visible) |
 
-Terhadap basis `884ac76` totalnya 5 file, +377/−172 (menyertakan `bootstrap.ts` dari PR sebelumnya).
+Terhadap basis pra-PR, **`884ac76..089c9df` = 5 file, semuanya `apps/web-ele`**, +377/−172:
+
+| File | Δ (vs `884ac76`) | Isi |
+|---|---|---|
+| `src/bootstrap.ts` | +4 | daftar `element-plus/dist/index.css` + `useElementPlusDesignTokens()` |
+| `src/layouts/basic.vue` | +28/−? | slot header (`session-status`, `logout-button` berikon, `logout-error`), skip-link `#__vben_main_content` |
+| `src/styles.css` | +88/−? | reset global dihapus; override tombol/tag/focus-visible |
+| `src/views/admin/index.vue` | +268/−? | KPI + `ElCard`/`ElTable`/`ElSelect`/`ElInput`/`ElForm`, tombol, `resetAuditFilter` |
+| `src/views/dashboard/index.vue` | +161/−? | header workbench, `AnalysisOverview` KPI, `WorkbenchQuickNav`, Profil `ElDescriptions`, kartu aksi |
+
+Dari jumlah itu, **4 file terakhir yang berubah di `089c9df`** (+243/−65 vs `0645836`): `dashboard/index.vue` (+170), `admin/index.vue` (+103), `layouts/basic.vue` (3), `styles.css` (+32).
 
 - Reviewer: QA independen. Hanya menulis file ini; **tidak mengubah kode, tidak commit/push/merge**.
 
@@ -50,6 +60,22 @@ Tech lead menduga beberapa temuan v1 masih ada di v2. Hasil cek ulang apa adanya
 | N1 `.status:empty` | cek kelas `#session-status` | **Masih.** `#session-status` di v2 berkelas `m-0 text-xs text-muted-foreground` — **tidak ada** kelas `status`, jadi aturan `.status:empty{display:none}` tidak berlaku dan elemen kosong tetap menjadi flex item yang memakan jarak 8 px. |
 
 Catatan angka id: di source `apps/web-ele/src` ada **38 kemunculan id statis** (23 di antaranya id kontrak US-03), ditambah 1 id dinamis `role-<username>` per baris tabel.
+
+## 1.2 Hitung ulang token a11y & panggilan API di `089c9df`
+
+| Token | `884ac76` | `089c9df` | Catatan |
+|---|---|---|---|
+| `aria-live="polite"` | 4 | 4 | sama, pada 4 live region |
+| `role="status"` | 4 | 4 | sama |
+| `aria-busy` | 2 | 2 | sama, pada kedua `ElCard` |
+| `role="alert"` (eksplisit) | 4 | 1 | `logout-error`; tiga kotak error lain pindah ke `ElAlert`, yang merender `role="alert"` sendiri (terukur di DOM) — **bukan regresi, hanya dicatat** |
+| `aria-atomic` | 7 | 4 | hilang dari 3 kotak error karena `ElAlert` tidak meneruskannya; **dicatat, bukan temuan** (tiap kotak hanya satu simpul teks utuh) |
+| `tabindex="-1"` | — | 5 | fokus programatik ke heading & kotak error |
+
+Perbedaan perilaku yang perlu dicatat (di luar presentasi):
+
+1. **Dashboard admin sekarang mengambil ringkasan** untuk KPI: `apiRequest('/admin/users')` + `listAudit()` (`views/dashboard/index.vue:61–62`), hanya berjalan bila `authStore.isAdmin` (`:89`, dan `watch` di `:91`), dengan `401` → `location.replace('/login.html')` (`:75`) dan kegagalan lain → `ElAlert` "Ringkasan akun tidak dapat dimuat.". Diverifikasi: akun staff **tidak** memicu request admin (console bersih, tanpa 403). Sifatnya read-only dan tidak mengubah kontrak 401/403.
+2. **Tombol `Reset filter` baru** (`resetAuditFilter`) yang mengosongkan filter lalu memuat ulang audit — menambah jalur no-op yang aman.
 
 ## 2. Temuan berprioritas
 
@@ -118,4 +144,38 @@ Ketiga temuan medium (M1–M3) plus L1 dikerjakan di PR yang sama, commit **`1f2
 - **L1** — slot header diberi `pr-4`, avatar tidak lagi menempel tepi.
 
 Gate: `pnpm build` sukses (EPERM sekali lalu retry, known Windows), `test:frontend` 9/9, `lint` 0. Verifikasi ulang visual M1–M3 diminta ke QA (T-310) sebelum merge.
+
+## 7. Re-check T-310 — perbaikan `1f267df` di `47f30eb`
+
+**Verdict: PASS** (4 dari 5 cek lulus penuh, cek 3 lulus dengan 1 catatan sisa: `Simpan peran` masih terpotong 28 px saat difokuskan di 390 px). Cek 1, 2, 4, 5 **PASS**.
+
+Metode sama: worktree terpisah `%TEMP%\campus-t310` @ `47f30eb`, `pnpm --filter @campusasset/web build` + `build-frontend.js` sukses, server ephemeral `127.0.0.1:59033` + DB temp sendiri (`t310-ui-1lWw8u`), Chrome 1440×900 & 390×844. Server/worktree/DB dimatikan & dihapus setelah pengukuran. Tidak ada kode yang diubah.
+
+| # | Yang diminta | Verdict | Angka terukur |
+|---|---|---|---|
+| 1 | Header tabel admin ≥4,5:1 dan terpisah dari baris data | **PASS** | Teks header `rgb(50,54,57)` di atas `rgb(244,244,245)` = **11,09:1** (sebelumnya 3,08:1). Header **terpisah**: `headerSeparated: true` (header abu vs baris putih). Teks isi tetap 12,19:1. Ukuran header 14 px/600. Header tabel audit juga **11,09:1**. |
+| 2 | Teks alert 409 ≥4,5:1 | **PASS** | Dipicu dengan menurunkan Super Admin terakhir. Teks `rgb(164,38,44)` di atas `rgb(255,245,247)` = **6,8:1** (sebelumnya 3,28:1); elemen `.el-alert__description` juga 6,8:1. Pesan persis `Minimal satu Super Admin harus tersisa.`, `role="alert"`, `tabindex="-1"`, dan fokus berpindah ke alert. |
+| 3 | 390×844: scrollbar horizontal terlihat, halaman tidak overflow | **PASS dengan catatan** | Scrollbar **terlihat**: `.el-scrollbar__bar.is-horizontal` `display:block`, `visibility:visible`, `opacity:1`, tinggi **6 px**, thumb 96×6 px (sebelumnya `display:none`, tinggi 0). Scroller 316/1010 px `overflow-x:auto`. Overflow halaman **0**. `tabindex` dan frasa "dapat digulir horizontal" sudah hilang; `role="region"` + `aria-label="Daftar akun"` tetap ada. **Catatan sisa:** Tab ke tombol per baris → fokus `Simpan peran` di x 296–418, **masih terpotong 28 px** di kanan (`scrollLeft` 617, viewport 390) — sama seperti T-309; tombol butuh 28 px geser lagi. |
+| 4 | Jarak kanan avatar ke tepi > 0 | **PASS** | Gap **16 px** di 1440 (avatar kanan 1424) dan **16 px** di 390 (avatar kanan 374). Sebelumnya 0 px. |
+| 5 | Regresi: id kontrak, console, kontrak 401/403/404/no-op/409 | **PASS** | Lihat tabel di bawah. |
+
+**Cek 5 — rincian**
+
+| Aspek | Hasil |
+|---|---|
+| id kontrak (`admin.html`) | 21 dari 22 hadir. Satu-satunya yang tidak ada: `audit-empty-state` — **by design**, karena tabel audit sedang berisi 1 event (`empty-state` juga kondisional). `role-admin.dummy`, `role-peminjam.dummy`, `role-staff.dummy`, `role-supervisor.dummy` **semuanya ada**. |
+| id kontrak (`dashboard.html` admin) | `account`, `greeting`, `display-name`, `role`, `profile-heading`, `admin-feature` ada. `unit`/`unit-row` tidak ada karena `admin.dummy` memang tanpa `unitId` — kondisi yang sama seperti `089c9df`, bukan regresi. |
+| id kontrak (dashboard staff) | 8/8 ada; `admin-feature` benar-benar tidak dirender untuk staff. |
+| Console/pageerror | **0 `pageerror`**, **0 `404`**. Satu-satunya error console adalah `409` dari skenario 409 yang sengaja dipicu. Halaman normal (dashboard admin, dashboard staff, admin setelah ubah peran) console bersih. |
+| 401 | `/admin.html` tanpa sesi → berakhir di `/login.html`. |
+| 403 | staff: `GET /api/admin/users` dan `PATCH .../role` keduanya `403 {"code":"FORBIDDEN","message":"Anda tidak memiliki akses ke fitur ini."}`. |
+| 404 | `PATCH /api/admin/users/ghost.user/role` → `404`, jumlah event audit **1 → 1** (tidak menulis). |
+| No-op | `PATCH` peran yang sama → `200`, jumlah event **1 → 1**. |
+| 409 | Pesan persis, `role="alert"`, fokus pindah ke alert (lihat cek 2). |
+| Audit read-only | `PUT` dan `DELETE /api/admin/audit` → `404`. |
+| Ubah peran nyata | Live region `Peran peminjam.dummy berhasil disimpan.`, `#audit-table-region` muncul dengan tepat 1 baris, `audit-empty-state` hilang. |
+
+**Screenshot** (`%TEMP%\opencode\t310\`): `01-admin-1440.png` (header tabel baru), `07-admin-409.png` (alert 6,8:1), `08-admin-390.png` (scrollbar horizontal 6 px terlihat), `09-admin-390-tab-simpan.png` (`Simpan peran` terpotong 28 px saat Tab), `05-admin-1440-after-rolechange.png` (1 event audit).
+
+**Sisa (tidak menahan merge):** tombol `Simpan peran` masih terpotong 28 px saat difokuskan di 390 px. Scrollbar sekarang terlihat sehingga pengguna punya petunjuk, tetapi kontrol yang sedang fokus belum sepenuhnya masuk viewport — perbaikan kecil: `scroll-padding-inline-end` pada scroller atau `min-width` kolom aksi yang lebih kecil.
 
