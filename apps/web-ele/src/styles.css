@@ -73,6 +73,48 @@
 .el-alert--error.is-light,
 .el-alert--error.is-light .el-alert__description { color: #a4262c; }
 
+/* Sidebar T-311: hanya menimpa CSS var menu-ui, komponen sidebar tetap milik Vben. */
+aside { border-right-color: var(--campus-border); }
+aside.light { border-right-color: var(--campus-border); }
+aside > div:has(> .light) { border-bottom: 1px solid var(--campus-border); }
+aside .vben-menu.is-light {
+  --menu-item-height: 40px;
+  --menu-item-padding-y: 0;
+  --menu-item-padding-x: 10px;
+  --menu-item-margin-y: 2px;
+  --menu-item-margin-x: 8px;
+  --menu-item-radius: 8px;
+  --menu-item-collapse-padding-y: 0;
+  --menu-item-collapse-padding-x: 0;
+  --menu-item-collapse-margin-y: 2px;
+  --menu-item-collapse-margin-x: 8px;
+  --menu-item-icon-size: 18px;
+  --menu-item-color: #323639;
+  --menu-item-hover-color: #323639;
+  --menu-item-hover-background-color: #f4f4f5;
+  --menu-item-active-color: #8e1d0f;
+  --menu-item-active-background-color: #fbece9;
+}
+aside .vben-menu__icon { margin-right: 10px; }
+/* padding-left fisik: menu-ui memakai padding-left 8px di item level atas. */
+aside .vben-menu.is-vertical:not(.vben-menu.is-collapse) > .vben-menu-item { padding: 0 10px; }
+aside .vben-menu-item:hover .vben-menu__icon { transform: none; }
+aside .vben-menu-item__content span { font-weight: 500; }
+aside .vben-menu-item.is-active .vben-menu__icon { color: var(--campus-primary); }
+/* Penanda aktif berupa bar 3px, bukan fill brand penuh. */
+aside .vben-menu-item.is-active::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 3px;
+  height: 20px;
+  content: "";
+  background: var(--campus-primary);
+  border-radius: 0 2px 2px 0;
+  transform: translateY(-50%);
+}
+aside .vben-menu-item:focus-visible { outline: 2px solid var(--campus-primary); outline-offset: 2px; }
+
 @media (max-width: 800px) {
   .login-layout { grid-template-columns: 1fr; }
   .login-intro { min-height: 220px; padding: 32px 24px; border-radius: 0 0 36px 36px; }

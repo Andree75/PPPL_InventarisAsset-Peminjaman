@@ -1,8 +1,8 @@
 <script lang="ts" setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, markRaw, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { LogOut } from '@vben/icons';
+import { InspectionPanel, LogOut, Settings } from '@vben/icons';
 import { BasicLayout, UserDropdown } from '@vben/layouts';
 import { useAccessStore } from '@vben/stores';
 
@@ -16,16 +16,35 @@ const router = useRouter();
 const accessStore = useAccessStore();
 const description = computed(() => authStore.user ? roleNames[authStore.user.role] : '');
 const menus = computed(() => [
-  { name: 'Dashboard', path: '/dashboard.html' },
-  ...(authStore.isAdmin ? [{ name: 'Kelola akun', path: '/admin.html' }] : []),
+  { icon: markRaw(InspectionPanel), name: 'Dashboard', path: '/dashboard.html' },
+  ...(authStore.isAdmin ? [{ icon: markRaw(Settings), name: 'Kelola akun', path: '/admin.html' }] : []),
 ]);
 const logoutButton = ref<{ $el?: unknown }>();
 
 onMounted(async () => {
   await authStore.fetchSession();
   accessStore.setAccessMenus(menus.value);
+  await nextTick();
+  syncMenuKeyboard();
 });
-watch(menus, (items) => accessStore.setAccessMenus(items));
+watch(menus, async (items) => {
+  accessStore.setAccessMenus(items);
+  await nextTick();
+  syncMenuKeyboard();
+});
+
+// menu-ui merender <li> tanpa tabindex, jadi item menu tidak bisa difokus keyboard.
+function syncMenuKeyboard() {
+  document.querySelectorAll<HTMLElement>('aside .vben-menu-item:not([tabindex])').forEach((item) => {
+    item.tabIndex = 0;
+    item.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        item.click();
+      }
+    });
+  });
+}
 
 async function logout() {
   await authStore.logout();
@@ -39,7 +58,7 @@ async function logout() {
 
 <template>
   <!-- Id <main> berasal dari ELEMENT_ID_MAIN_CONTENT di vben-layout.vue. -->
-  <a class="skip-link" href="#__vben_main_content">Lewati ke konten utama</a>
+  <a id="skip-link" class="skip-link" href="#__vben_main_content">Lewati ke konten utama</a>
   <BasicLayout>
     <template #user-dropdown>
       <div class="flex items-center gap-2 pr-4">
