@@ -63,6 +63,16 @@
 .el-tag.el-tag--warning { --el-tag-text-color: #8e1d0f; }
 .el-tag.el-tag--primary { --el-tag-text-color: var(--campus-primary); }
 
+/* Judul kolom tabel: >=4.5:1 di atas header yang terpisah dari baris data. */
+.el-table {
+  --el-table-header-bg-color: var(--el-fill-color-light);
+  --el-table-header-text-color: var(--el-text-color-regular);
+}
+
+/* ElAlert light memakai --el-color-error (#ff3860 = 3.28:1); pakai merah gelap yang sama dengan tag. */
+.el-alert--error.is-light,
+.el-alert--error.is-light .el-alert__description { color: #a4262c; }
+
 @media (max-width: 800px) {
   .login-layout { grid-template-columns: 1fr; }
   .login-intro { min-height: 220px; padding: 32px 24px; border-radius: 0 0 36px 36px; }

@@ -42,7 +42,7 @@ async function logout() {
   <a class="skip-link" href="#__vben_main_content">Lewati ke konten utama</a>
   <BasicLayout>
     <template #user-dropdown>
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 pr-4">
         <p id="session-status" class="m-0 text-xs text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">
           {{ authStore.sessionLoading ? 'Memeriksa sesi…' : authStore.loginLoading ? 'Mengakhiri sesi…' : authStore.sessionError }}
         </p>

@@ -210,9 +210,9 @@ onMounted(() => {
         <p id="role-status" class="mt-0 mb-3 text-sm text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">{{ roleStatus }}</p>
         <ElAlert v-show="roleError" id="role-error" ref="roleErrorMessage" type="error" :closable="false" show-icon tabindex="-1" class="mb-3">{{ roleError }}</ElAlert>
         <ElEmpty v-if="users.length === 0" id="empty-state" :image-size="96" description="Belum ada akun untuk ditampilkan." />
-        <div v-else id="users-table-region" role="region" tabindex="0" aria-label="Daftar akun, dapat digulir horizontal">
+        <div v-else id="users-table-region" role="region" aria-label="Daftar akun">
           <div id="users-body">
-            <ElTable :data="users" row-key="username" stripe style="width: 100%">
+            <ElTable :data="users" row-key="username" scrollbar-always-on stripe style="width: 100%">
               <ElTableColumn prop="username" label="Username" min-width="140" />
               <ElTableColumn prop="displayName" label="Nama" min-width="160" />
               <ElTableColumn label="Peran" min-width="150">
@@ -275,8 +275,8 @@ onMounted(() => {
       <ElButton v-show="auditError && !auditLoading" id="audit-retry-button" ref="auditRetryButton" :disabled="auditLoading" class="mb-3" @click="applyAuditFilter">Coba lagi</ElButton>
       <template v-if="auditLoaded">
         <ElEmpty v-if="events.length === 0" id="audit-empty-state" :image-size="96" description="Belum ada peristiwa audit untuk ditampilkan." />
-        <div v-else id="audit-table-region" role="region" tabindex="0" aria-label="Audit log, dapat digulir horizontal">
-          <ElTable :data="events" row-key="id" stripe style="width: 100%">
+        <div v-else id="audit-table-region" role="region" aria-label="Audit log">
+          <ElTable :data="events" row-key="id" scrollbar-always-on stripe style="width: 100%">
             <ElTableColumn label="Waktu" min-width="180">
               <template #default="{ row }">
                 <time :datetime="row.createdAt">{{ formatTime(row.createdAt) }}</time>
