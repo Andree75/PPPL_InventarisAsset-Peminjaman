@@ -13,6 +13,8 @@ export const overridesPreferences = defineOverridesPreferences({
     layout: 'sidebar-nav',
     name: 'CampusAsset',
   },
+  // 60 agar area logo sidebar (headerHeight - 1) masuk rentang 56-64px.
+  header: { height: 60 },
   breadcrumb: { enable: true, showHome: false },
   copyright: { enable: false },
   footer: { enable: false },
