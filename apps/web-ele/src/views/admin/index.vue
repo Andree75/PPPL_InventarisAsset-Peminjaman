@@ -53,6 +53,7 @@ const auditHeading = ref<HTMLHeadingElement>();
 const filterType = ref('');
 const filterId = ref('');
 const actionNames: Record<AuditEvent['action'], string> = {
+  ASSET_CREATE: 'Pendaftaran aset',
   ASSET_UPDATE: 'Perubahan aset',
   USER_ROLE_UPDATE: 'Perubahan peran pengguna',
 };

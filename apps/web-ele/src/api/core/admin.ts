@@ -3,7 +3,7 @@ import { apiRequest, roleNames, validUser, type User } from './auth.ts';
 export type AuditValue = null | string;
 export interface AuditEvent {
   id: string;
-  action: 'ASSET_UPDATE' | 'USER_ROLE_UPDATE';
+  action: 'ASSET_CREATE' | 'ASSET_UPDATE' | 'USER_ROLE_UPDATE';
   actor: { username: string; role: User['role'] };
   entityType: 'ASSET' | 'USER';
   entityId: string;
@@ -18,7 +18,7 @@ export function validAuditEvent(event: unknown): event is AuditEvent {
     && Object.hasOwn(change, 'before') && Object.hasOwn(change, 'after')
     && ['before', 'after'].every((key) => change[key] === null || typeof change[key] === 'string');
   return typeof value.id === 'string'
-    && ['ASSET_UPDATE', 'USER_ROLE_UPDATE'].includes(value.action)
+    && ['ASSET_CREATE', 'ASSET_UPDATE', 'USER_ROLE_UPDATE'].includes(value.action)
     && value.actor && typeof value.actor.username === 'string' && Object.hasOwn(roleNames, value.actor.role)
     && ['ASSET', 'USER'].includes(value.entityType)
     && typeof value.entityId === 'string'
