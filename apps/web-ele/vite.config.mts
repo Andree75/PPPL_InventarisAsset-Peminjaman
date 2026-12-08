@@ -20,6 +20,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         admin: resolve(import.meta.dirname, 'admin.html'),
+        assets: resolve(import.meta.dirname, 'assets.html'),
         dashboard: resolve(import.meta.dirname, 'dashboard.html'),
         index: resolve(import.meta.dirname, 'index.html'),
         login: resolve(import.meta.dirname, 'login.html'),
