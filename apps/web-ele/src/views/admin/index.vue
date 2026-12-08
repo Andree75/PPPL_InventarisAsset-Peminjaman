@@ -1,5 +1,31 @@
 <script lang="ts" setup>
-import { nextTick, onMounted, ref } from 'vue';
+import type { AnalysisOverviewItem } from '@vben/common-ui';
+
+import { computed, h, nextTick, onMounted, ref, type Component } from 'vue';
+
+import { AnalysisOverview } from '@vben/common-ui';
+import {
+  CircleCheckBig,
+  CircleX,
+  LockKeyhole,
+  UserRoundPen,
+} from '@vben/icons';
+
+import {
+  ElAlert,
+  ElButton,
+  ElCard,
+  ElEmpty,
+  ElForm,
+  ElFormItem,
+  ElInput,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+  vLoading,
+} from 'element-plus';
 
 import { apiRequest, ApiError, roleNames, validUser, type User } from '#/api/core/auth';
 import { listAudit, updateRole, validAuditEvent, type AuditEvent, type AuditValue } from '#/api/core/admin';
@@ -9,8 +35,8 @@ const users = ref<User[]>([]);
 const loading = ref(true);
 const loaded = ref(false);
 const error = ref('');
-const retryButton = ref<HTMLButtonElement>();
-const errorMessage = ref<HTMLParagraphElement>();
+const retryButton = ref<{ $el?: unknown }>();
+const errorMessage = ref<{ $el?: unknown }>();
 const usersHeading = ref<HTMLHeadingElement>();
 const selectedRoles = ref<Record<string, User['role']>>({});
 const savingUsername = ref('');
@@ -21,8 +47,8 @@ const events = ref<AuditEvent[]>([]);
 const auditLoading = ref(true);
 const auditLoaded = ref(false);
 const auditError = ref('');
-const auditRetryButton = ref<HTMLButtonElement>();
-const auditErrorMessage = ref<HTMLParagraphElement>();
+const auditRetryButton = ref<{ $el?: unknown }>();
+const auditErrorMessage = ref<{ $el?: unknown }>();
 const auditHeading = ref<HTMLHeadingElement>();
 const filterType = ref('');
 const filterId = ref('');
@@ -30,6 +56,24 @@ const actionNames: Record<AuditEvent['action'], string> = {
   ASSET_UPDATE: 'Perubahan aset',
   USER_ROLE_UPDATE: 'Perubahan peran pengguna',
 };
+
+const kpiItems = computed<AnalysisOverviewItem[]>(() => {
+  if (!loaded.value) return [];
+  const total = users.value.length;
+  const tint = (icon: Component, color: string) => () => h(icon, { style: { color } });
+  return [
+    { icon: tint(UserRoundPen, '#b52b19'), title: 'Total akun', value: total, totalTitle: 'Akun terdaftar', totalValue: total },
+    { icon: tint(CircleCheckBig, '#1a6b2f'), title: 'Akun aktif', value: users.value.filter((user) => user.isActive).length, totalTitle: 'Dari total akun', totalValue: total },
+    { icon: tint(CircleX, '#a4262c'), title: 'Akun nonaktif', value: users.value.filter((user) => !user.isActive).length, totalTitle: 'Dari total akun', totalValue: total },
+    { icon: tint(LockKeyhole, '#b52b19'), title: 'Super Admin', value: users.value.filter((user) => user.role === 'SUPER_ADMIN').length, totalTitle: 'Dari total akun', totalValue: total },
+  ];
+});
+
+// Elemen Element Plus membungkus tombol/alert, jadi fokus diambil dari $el komponen.
+function focus(target?: HTMLHeadingElement | HTMLParagraphElement | { $el?: unknown }) {
+  const element = target && '$el' in target ? target.$el : target;
+  if (element instanceof HTMLElement) element.focus();
+}
 
 function redirectOn401(cause: unknown) {
   if (!(cause instanceof ApiError && cause.status === 401)) return false;
@@ -51,7 +95,7 @@ async function loadUsers(focusResults = false) {
     loaded.value = true;
     if (focusResults) {
       await nextTick();
-      usersHeading.value?.focus();
+      focus(usersHeading.value);
     }
   } catch (cause) {
     if (redirectOn401(cause)) return;
@@ -60,8 +104,8 @@ async function loadUsers(focusResults = false) {
       : 'Daftar akun tidak dapat dimuat. Silakan coba lagi.';
     loading.value = false;
     await nextTick();
-    if (cause instanceof ApiError && cause.status === 403) errorMessage.value?.focus();
-    else retryButton.value?.focus();
+    if (cause instanceof ApiError && cause.status === 403) focus(errorMessage.value);
+    else focus(retryButton.value);
   } finally {
     loading.value = false;
   }
@@ -85,7 +129,7 @@ async function saveRole(user: User) {
       ? cause.message
       : 'Peran tidak dapat disimpan. Silakan coba lagi.';
     await nextTick();
-    roleErrorMessage.value?.focus();
+    focus(roleErrorMessage.value);
   } finally {
     savingUsername.value = '';
   }
@@ -108,8 +152,8 @@ const loadAudit = createAuditLoader(async () => {
     auditError.value = cause instanceof ApiError ? cause.message : 'Audit log tidak dapat dimuat. Silakan coba lagi.';
     auditLoading.value = false;
     await nextTick();
-    if (cause instanceof ApiError && cause.status === 403) auditErrorMessage.value?.focus();
-    else auditRetryButton.value?.focus();
+    if (cause instanceof ApiError && cause.status === 403) focus(auditErrorMessage.value);
+    else focus(auditRetryButton.value);
   } finally {
     auditLoading.value = false;
   }
@@ -118,7 +162,13 @@ const loadAudit = createAuditLoader(async () => {
 async function applyAuditFilter() {
   await loadAudit();
   await nextTick();
-  auditHeading.value?.focus();
+  focus(auditHeading.value);
+}
+
+async function resetAuditFilter() {
+  filterType.value = '';
+  filterId.value = '';
+  await applyAuditFilter();
 }
 
 function formatTime(value: string) {
@@ -137,77 +187,125 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="panel" aria-labelledby="users-heading" :aria-busy="loading">
-    <h2 id="users-heading" ref="usersHeading" tabindex="-1">Daftar akun</h2>
-    <p id="admin-status" class="status" role="status" aria-live="polite" aria-atomic="true">
-      {{ loading ? 'Memuat daftar akun…' : loaded ? `${users.length} akun ditampilkan.` : '' }}
-    </p>
-    <p v-show="error" id="admin-error" ref="errorMessage" class="status error-message" role="alert" aria-atomic="true" tabindex="-1">{{ error }}</p>
-    <button v-show="error && !loading" id="retry-button" ref="retryButton" type="button" :disabled="loading" @click="loadUsers(true)">Coba lagi</button>
-    <template v-if="loaded">
-      <p id="role-status" class="status" role="status" aria-live="polite" aria-atomic="true">{{ roleStatus }}</p>
-      <p v-show="roleError" id="role-error" ref="roleErrorMessage" class="status error-message" role="alert" aria-atomic="true" tabindex="-1">{{ roleError }}</p>
-      <p v-if="users.length === 0" id="empty-state" class="empty-state">Belum ada akun untuk ditampilkan.</p>
-      <div v-else id="users-table-region" class="table-scroll" tabindex="0" role="region" aria-label="Daftar akun, dapat digulir horizontal">
-        <table>
-          <caption class="visually-hidden">Daftar akun CampusAsset</caption>
-          <thead><tr><th scope="col">Username</th><th scope="col">Nama</th><th scope="col">Peran</th><th scope="col">Unit</th><th scope="col">Status</th><th scope="col">Ubah peran</th></tr></thead>
-          <tbody id="users-body">
-            <tr v-for="user in users" :key="user.username">
-              <td>{{ user.username }}</td><td>{{ user.displayName }}</td><td>{{ roleNames[user.role] }}</td><td>{{ user.unitId || 'Tidak ada unit' }}</td><td><span class="status-badge" :class="{ inactive: !user.isActive }">{{ user.isActive ? 'Aktif' : 'Nonaktif' }}</span></td>
-              <td>
-                <div class="role-controls">
-                  <label class="visually-hidden" :for="`role-${user.username}`">Peran baru untuk {{ user.username }}</label>
-                  <select :id="`role-${user.username}`" v-model="selectedRoles[user.username]" :disabled="Boolean(savingUsername)" :aria-describedby="roleError ? 'role-error' : undefined">
-                    <option v-for="(name, role) in roleNames" :key="role" :value="role">{{ name }}</option>
-                  </select>
-                  <button type="button" :disabled="Boolean(savingUsername)" @click="saveRole(user)">{{ savingUsername === user.username ? 'Menyimpan…' : 'Simpan peran' }}</button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </template>
-  </section>
+  <div class="grid gap-6 p-4 lg:p-6">
+    <header>
+      <h1 class="text-2xl font-semibold">Kelola akun</h1>
+      <p class="mt-1 text-sm text-muted-foreground">Ubah peran pengguna dan tinjau jejak aktivitas yang tercatat.</p>
+    </header>
 
-  <section class="panel audit-panel" aria-labelledby="audit-heading" :aria-busy="auditLoading">
-    <h2 id="audit-heading" ref="auditHeading" tabindex="-1">Audit log</h2>
-    <form class="audit-filter" @submit.prevent="applyAuditFilter">
-      <div>
-        <label for="audit-entity-type">Jenis entitas</label>
-        <select id="audit-entity-type" v-model="filterType" :disabled="auditLoading">
-          <option value="">Semua entitas</option><option value="USER">Pengguna</option><option value="ASSET">Aset</option>
-        </select>
-      </div>
-      <div>
-        <label for="audit-entity-id">ID entitas (opsional)</label>
-        <input id="audit-entity-id" v-model="filterId" type="text" :disabled="auditLoading || !filterType">
-      </div>
-      <button type="submit" :disabled="auditLoading">Terapkan filter</button>
-    </form>
-    <p id="audit-status" class="status" role="status" aria-live="polite" aria-atomic="true">
-      {{ auditLoading ? 'Memuat audit log…' : auditLoaded ? `${events.length} peristiwa ditampilkan.` : '' }}
-    </p>
-    <p v-show="auditError" id="audit-error" ref="auditErrorMessage" class="status error-message" role="alert" aria-atomic="true" tabindex="-1">{{ auditError }}</p>
-    <button v-show="auditError && !auditLoading" id="audit-retry-button" ref="auditRetryButton" type="button" :disabled="auditLoading" @click="applyAuditFilter">Coba lagi</button>
-    <template v-if="auditLoaded">
-      <p v-if="events.length === 0" id="audit-empty-state" class="empty-state">Belum ada peristiwa audit untuk ditampilkan.</p>
-      <div v-else id="audit-table-region" class="table-scroll" tabindex="0" role="region" aria-label="Audit log, dapat digulir horizontal">
-        <table>
-          <caption class="visually-hidden">Audit log read-only, terbaru lebih dahulu</caption>
-          <thead><tr><th scope="col">Waktu</th><th scope="col">Pelaku</th><th scope="col">Aksi</th><th scope="col">Entitas</th><th scope="col">Perubahan</th></tr></thead>
-          <tbody>
-            <tr v-for="event in events" :key="event.id">
-              <td><time :datetime="event.createdAt">{{ formatTime(event.createdAt) }}</time></td>
-              <td>{{ event.actor.username }} ({{ roleNames[event.actor.role] }})</td>
-              <td>{{ actionNames[event.action] }}</td>
-              <td>{{ event.entityType === 'USER' ? 'Pengguna' : 'Aset' }}: {{ event.entityId }}</td>
-              <td><dl class="audit-changes"><div v-for="(change, field) in event.changes" :key="field"><dt>{{ field }}</dt><dd>{{ formatValue(change.before) }} → {{ formatValue(change.after) }}</dd></div></dl></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </template>
-  </section>
+    <AnalysisOverview v-if="kpiItems.length" :items="kpiItems" />
+
+    <ElCard v-loading="loading" class="rounded-xl" role="region" :aria-busy="loading" aria-labelledby="users-heading">
+      <template #header>
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="users-heading" ref="usersHeading" tabindex="-1" class="m-0 text-lg font-semibold">Daftar akun</h2>
+          <p id="admin-status" class="m-0 text-xs text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">
+            {{ loading ? 'Memuat daftar akun…' : loaded ? `${users.length} akun` : '' }}
+          </p>
+        </div>
+      </template>
+      <ElAlert v-show="error" id="admin-error" ref="errorMessage" type="error" :closable="false" show-icon tabindex="-1" class="mb-3">{{ error }}</ElAlert>
+      <ElButton v-show="error && !loading" id="retry-button" ref="retryButton" :disabled="loading" class="mb-3" @click="loadUsers(true)">Coba lagi</ElButton>
+      <template v-if="loaded">
+        <p id="role-status" class="mt-0 mb-3 text-sm text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">{{ roleStatus }}</p>
+        <ElAlert v-show="roleError" id="role-error" ref="roleErrorMessage" type="error" :closable="false" show-icon tabindex="-1" class="mb-3">{{ roleError }}</ElAlert>
+        <ElEmpty v-if="users.length === 0" id="empty-state" :image-size="96" description="Belum ada akun untuk ditampilkan." />
+        <div v-else id="users-table-region" role="region" aria-label="Daftar akun">
+          <div id="users-body">
+            <ElTable :data="users" row-key="username" scrollbar-always-on stripe style="width: 100%">
+              <ElTableColumn prop="username" label="Username" min-width="140" />
+              <ElTableColumn prop="displayName" label="Nama" min-width="160" />
+              <ElTableColumn label="Peran" min-width="150">
+                <template #default="{ row }">
+                  <ElTag v-if="row.role === 'SUPER_ADMIN'" type="warning" effect="light" disable-transitions>{{ roleNames[row.role] }}</ElTag>
+                  <template v-else>{{ roleNames[row.role] }}</template>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="Unit" min-width="130">
+                <template #default="{ row }">{{ row.unitId || 'Tidak ada unit' }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="Status" min-width="110" align="center">
+                <template #default="{ row }">
+                  <ElTag :type="row.isActive ? 'success' : 'danger'" effect="light" disable-transitions>{{ row.isActive ? 'Aktif' : 'Nonaktif' }}</ElTag>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="Ubah peran" min-width="320" align="center">
+                <template #default="{ row }">
+                  <div class="flex items-center justify-end gap-2">
+                    <label class="visually-hidden" :for="`role-${row.username}`">Peran baru untuk {{ row.username }}</label>
+                    <ElSelect :id="`role-${row.username}`" v-model="selectedRoles[row.username]" :disabled="Boolean(savingUsername)" :aria-describedby="roleError ? 'role-error' : undefined" placeholder="Pilih peran" class="w-40">
+                      <ElOption v-for="(name, role) in roleNames" :key="role" :label="name" :value="role" />
+                    </ElSelect>
+                    <ElButton type="primary" plain :disabled="Boolean(savingUsername)" @click="saveRole(row)">{{ savingUsername === row.username ? 'Menyimpan…' : 'Simpan peran' }}</ElButton>
+                  </div>
+                </template>
+              </ElTableColumn>
+            </ElTable>
+          </div>
+        </div>
+      </template>
+    </ElCard>
+
+    <ElCard v-loading="auditLoading" class="rounded-xl" role="region" :aria-busy="auditLoading" aria-labelledby="audit-heading">
+      <template #header>
+        <h2 id="audit-heading" ref="auditHeading" tabindex="-1" class="m-0 text-lg font-semibold">Audit log</h2>
+      </template>
+      <ElForm label-position="top" class="mb-4 flex flex-wrap items-end gap-3" @submit.prevent="applyAuditFilter">
+        <ElFormItem label="Jenis entitas" class="mb-0">
+          <ElSelect id="audit-entity-type" v-model="filterType" :disabled="auditLoading" placeholder="Semua entitas" class="min-w-40">
+            <ElOption label="Semua entitas" value="" />
+            <ElOption label="Pengguna" value="USER" />
+            <ElOption label="Aset" value="ASSET" />
+          </ElSelect>
+        </ElFormItem>
+        <ElFormItem label="ID entitas (opsional)" class="mb-0">
+          <ElInput id="audit-entity-id" v-model="filterId" :disabled="auditLoading || !filterType" placeholder="ID pengguna atau aset" />
+        </ElFormItem>
+        <ElFormItem class="mb-0">
+          <div class="flex gap-2">
+            <ElButton native-type="submit" type="primary" :disabled="auditLoading">Terapkan filter</ElButton>
+            <ElButton :disabled="auditLoading || (!filterType && !filterId)" @click="resetAuditFilter">Reset filter</ElButton>
+          </div>
+        </ElFormItem>
+      </ElForm>
+      <p id="audit-status" class="mt-0 mb-3 text-xs text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">
+        {{ auditLoading ? 'Memuat audit log…' : auditLoaded ? `${events.length} peristiwa` : '' }}
+      </p>
+      <ElAlert v-show="auditError" id="audit-error" ref="auditErrorMessage" type="error" :closable="false" show-icon tabindex="-1" class="mb-3">{{ auditError }}</ElAlert>
+      <ElButton v-show="auditError && !auditLoading" id="audit-retry-button" ref="auditRetryButton" :disabled="auditLoading" class="mb-3" @click="applyAuditFilter">Coba lagi</ElButton>
+      <template v-if="auditLoaded">
+        <ElEmpty v-if="events.length === 0" id="audit-empty-state" :image-size="96" description="Belum ada peristiwa audit untuk ditampilkan." />
+        <div v-else id="audit-table-region" role="region" aria-label="Audit log">
+          <ElTable :data="events" row-key="id" scrollbar-always-on stripe style="width: 100%">
+            <ElTableColumn label="Waktu" min-width="180">
+              <template #default="{ row }">
+                <time :datetime="row.createdAt">{{ formatTime(row.createdAt) }}</time>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="Pelaku" min-width="180">
+              <template #default="{ row }">{{ row.actor.username }} ({{ roleNames[row.actor.role] }})</template>
+            </ElTableColumn>
+            <ElTableColumn label="Aksi" min-width="190">
+              <template #default="{ row }">
+                <ElTag :type="row.action === 'USER_ROLE_UPDATE' ? 'warning' : 'primary'" effect="light" disable-transitions>{{ actionNames[row.action] }}</ElTag>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="Entitas" min-width="170">
+              <template #default="{ row }">{{ row.entityType === 'USER' ? 'Pengguna' : 'Aset' }}: {{ row.entityId }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="Perubahan" min-width="220">
+              <template #default="{ row }">
+                <dl class="m-0">
+                  <div v-for="(change, field) in row.changes" :key="field" class="mb-2 last:mb-0">
+                    <dt class="text-xs text-muted-foreground">{{ field }}</dt>
+                    <dd class="m-0">{{ formatValue(change.before) }} → {{ formatValue(change.after) }}</dd>
+                  </div>
+                </dl>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </div>
+      </template>
+    </ElCard>
+  </div>
 </template>
