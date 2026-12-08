@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.4.0
-  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, dan audit append-only US-03; sesi disimpan in-memory untuk development satu proses.
+  version: 0.5.0
+  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, dan pendaftaran aset US-04; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
@@ -165,6 +165,105 @@ paths:
         "400": { $ref: '#/components/responses/ValidationError' }
         "401": { $ref: '#/components/responses/AuthenticationRequired' }
         "403": { $ref: '#/components/responses/Forbidden' }
+  /api/assets:
+    post:
+      summary: Daftarkan aset baru dengan nomor unik (US-04)
+      description: >-
+        Nomor aset dibuat server (AST-NNN) dan status awal TERSEDIA.
+        Transaksi atomik: INSERT assets + INSERT audit_events ASSET_CREATE.
+        Kegagalan audit membatalkan penyimpanan. Urutan pemeriksaan 401 → 403 → validasi body.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, category, unitId, roomId, responsibleUserId]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 128 }
+                category: { type: string, minLength: 1, maxLength: 64 }
+                unitId: { type: string, minLength: 1, maxLength: 128 }
+                roomId: { type: string, minLength: 1, maxLength: 128 }
+                responsibleUserId: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "201":
+          description: Aset tersimpan dengan nomor unik dan event audit tercatat
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset]
+                properties:
+                  asset: { $ref: '#/components/schemas/AssetSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+  /api/reference/units:
+    get:
+      summary: Daftar unit untuk dropdown form pendaftaran aset (US-04)
+      responses:
+        "200":
+          description: Daftar unit terurut berdasarkan kode
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [units]
+                properties:
+                  units:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReferenceUnit' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+  /api/reference/rooms:
+    get:
+      summary: Daftar ruangan aktif untuk dropdown form pendaftaran aset (US-04)
+      responses:
+        "200":
+          description: Daftar ruangan aktif terurut berdasarkan kode
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rooms]
+                properties:
+                  rooms:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReferenceRoom' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+  /api/reference/users:
+    get:
+      summary: Daftar pengguna aktif untuk dropdown form pendaftaran aset (US-04)
+      responses:
+        "200":
+          description: Daftar pengguna aktif terurut berdasarkan username; tanpa email/hash/token
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users]
+                properties:
+                  users:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReferenceUser' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
   /api/loans/{loanId}/decision:
     post:
       summary: Batas integrasi US-09; route belum disediakan US-02
@@ -263,13 +362,57 @@ components:
           enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
         unitId: { type: [string, 'null'] }
         isActive: { type: boolean }
+    AssetSummary:
+      type: object
+      additionalProperties: false
+      required: [id, assetNumber, name, category, unitId, roomId, responsibleUserId, status, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        assetNumber: { type: string, pattern: '^AST-[0-9]+$' }
+        name: { type: string }
+        category: { type: string }
+        unitId: { type: string }
+        roomId: { type: string }
+        responsibleUserId: { type: string }
+        status: { type: string, enum: [TERSEDIA, DIPINJAM, PERBAIKAN, RUSAK] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ReferenceUnit:
+      type: object
+      additionalProperties: false
+      required: [id, code, name]
+      properties:
+        id: { type: string }
+        code: { type: string }
+        name: { type: string }
+    ReferenceRoom:
+      type: object
+      additionalProperties: false
+      required: [id, code, name, location]
+      properties:
+        id: { type: string }
+        code: { type: string }
+        name: { type: string }
+        location: { type: string }
+    ReferenceUser:
+      type: object
+      additionalProperties: false
+      required: [id, username, displayName, role, unitId]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        role:
+          type: string
+          enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
+        unitId: { type: [string, 'null'] }
     AuditEvent:
       type: object
       additionalProperties: false
       required: [id, action, actor, entityType, entityId, changes, createdAt]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, enum: [ASSET_UPDATE, USER_ROLE_UPDATE] }
+        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, USER_ROLE_UPDATE] }
         actor:
           type: object
           additionalProperties: false
