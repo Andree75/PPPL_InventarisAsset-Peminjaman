@@ -132,6 +132,7 @@ test('seed does not overwrite local edits', () => {
   migrate(db);
   seed(db);
   db.prepare("UPDATE units SET name = 'Unit Lokal' WHERE id = 'unit-sarpras'").run();
+  seed(db);
 
   assert.equal(db.prepare("SELECT name FROM units WHERE id = 'unit-sarpras'").get().name, 'Unit Lokal');
   db.close();
@@ -146,8 +147,7 @@ test('seed refuses to run in production', () => {
 
 test('reset rebuilds the same fixtures', () => {
   const config = testConfig();
-  let db = openDatabase(config);
-  db = openDatabase(config.dbPath);
+  let db = openDatabase(config.dbPath);
   migrate(db);
   seed(db);
   const before = fixtureSnapshot(db);
