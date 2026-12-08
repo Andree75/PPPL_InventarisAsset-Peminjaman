@@ -2,7 +2,7 @@
 
 CampusAsset adalah aplikasi web untuk mengelola siklus hidup aset kampus—registrasi, penempatan, mutasi, peminjaman, pemeliharaan, hingga penghapusan—dengan jejak audit lengkap dan akses berbasis peran. Aplikasi ini menyatukan data aset dengan aturan status yang tegas, peminjaman bebas bentrok, dan riwayat mutasi yang dapat ditelusuri.
 
-Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, halaman admin dengan kontrol ubah peran dan audit log baca-saja, akun dummy, serta pengelolaan data simulasi.
+Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, halaman admin dengan kontrol ubah peran dan audit log baca-saja, pendaftaran aset bernomor unik, akun dummy, serta pengelolaan data simulasi.
 
 > **Simulasi pendidikan:** seluruh akun dan data bersifat fiktif serta tidak menggunakan data pengguna nyata. Peran dan alur dalam aplikasi merupakan simulasi, bukan representasi struktur atau SOP UISI.
 
@@ -68,10 +68,11 @@ Buka **http://localhost:3000**. Server langsung mengarahkan Anda: tanpa sesi akt
 | Alamat utama | `http://localhost:3000/` | Mengarahkan ke login (belum masuk) atau dashboard (sudah masuk) |
 | Login | `http://localhost:3000/login.html` | Masuk dengan akun dummy |
 | Dashboard | `http://localhost:3000/dashboard.html` | Profil akun dan fitur yang tersedia untuk peran Anda |
+| Pendaftaran aset | `http://localhost:3000/assets.html` | Form pendaftaran aset baru; hanya Staf Lapangan dan Supervisor Sarpras, dibuka lewat kartu **Pendaftaran aset** di dashboard |
 | Halaman admin | `http://localhost:3000/admin.html` | Daftar akun, ubah peran, dan audit log baca-saja; hanya untuk Super Admin |
 | Health check | `http://localhost:3000/api/health` | Status aplikasi dan database |
 
-Setelah login berhasil, dashboard menampilkan nama dan peran akun. Baris **Unit** hanya muncul untuk akun yang memiliki unit—`admin.dummy` tidak memiliki unit sehingga baris itu disembunyikan. Super Admin melihat panel **Kelola akun** berisi tautan ke halaman admin; peran lain melihat pesan bahwa fitur perannya tersedia pada story berikutnya. Gunakan tombol **Keluar** untuk mengakhiri sesi dan kembali ke halaman login.
+Setelah login berhasil, dashboard menampilkan nama dan peran akun. Baris **Unit** hanya muncul untuk akun yang memiliki unit—`admin.dummy` tidak memiliki unit sehingga baris itu disembunyikan. Super Admin melihat panel **Kelola akun** berisi tautan ke halaman admin; Staf Lapangan dan Supervisor Sarpras melihat kartu **Pendaftaran aset** berisi tautan ke halaman registrasi aset; Unit Peminjam melihat pesan bahwa fitur perannya tersedia pada story berikutnya. Gunakan tombol **Keluar** untuk mengakhiri sesi dan kembali ke halaman login.
 
 ## Akun dummy
 
@@ -97,11 +98,14 @@ Otorisasi diperiksa di server pada setiap request memakai peran akun dari databa
 | Halaman / aksi | Unit Peminjam | Staf Lapangan | Supervisor Sarpras | Super Admin |
 |---|---:|---:|---:|---:|
 | Login, dashboard, dan sesi sendiri | ✅ | ✅ | ✅ | ✅ |
+| Pendaftaran aset dan `POST /api/assets` | ❌ | ✅ | ✅ | ❌ |
 | Halaman admin, daftar akun, ubah peran, dan audit log | ❌ | ❌ | ❌ | ✅ |
 
 **Halaman admin** menampilkan username, nama, peran, unit, dan status aktif seluruh akun. Datanya diambil setelah halaman terbuka; HTML awal tidak memuat daftar akun maupun kredensial. Super Admin dapat mengubah peran akun lain lewat pilihan peran per baris, dan membaca **Audit log** di bagian bawah halaman. Audit log bersifat baca-saja: tidak ada tombol untuk mengubah atau menghapusnya, dan server tidak menyediakan rute untuk itu. Pada tahap ini belum ada tambah/hapus akun maupun penonaktifan akun lewat aplikasi.
 
 **Ubah peran** hanya boleh oleh Super Admin. Peran baru langsung berlaku pada request berikutnya tanpa login ulang, dan sistem menolak perubahan yang menghabiskan Super Admin aktif terakhir. Setiap perubahan peran tercatat otomatis di audit log bersama pelaku, waktu, dan nilai sebelum–sesudah.
+
+**Pendaftaran aset** hanya boleh oleh Staf Lapangan dan Supervisor Sarpras (Unit Peminjam dan Super Admin ditolak `403`). Petugas mengisi nama, kategori, lokasi, unit, dan penanggung jawab; **nomor aset dibuat otomatis oleh server** dengan format `AST-NNN` (mis. `AST-001`, `AST-002`) dan dijamin unik oleh server. Aset baru tersimpan dengan status awal `Tersedia`, dan pendaftaran tercatat otomatis di audit log sebagai aksi **Pendaftaran aset** (`ASSET_CREATE`) bersama pelaku dan waktu.
 
 Keputusan peminjaman belum berfungsi pada tahap ini (menunggu US-09). Matriks rute lengkap, kode status, dan catatan keamanan ada di [`docs/architecture.md`](docs/architecture.md).
 
@@ -124,20 +128,28 @@ Daftar akun hanya berisi field publik (username, nama, peran, unit, status aktif
 
 Audit log tidak dapat diubah atau dihapus dari aplikasi. Reset database development menghapus seluruh isinya—itu operasi developer, bukan fitur aplikasi (lihat bagian *Mengelola data awal*).
 
+### Mencoba pendaftaran aset
+
+1. Masuk sebagai `staff.dummy` atau `supervisor.dummy` (password `CampusAsset!2026`), lalu buka dashboard.
+2. Pada kartu **Pendaftaran aset**, tekan **Daftarkan aset**. Isi nama, kategori, lokasi, unit, dan penanggung jawab, lalu tekan simpan. Halaman menampilkan nomor aset yang dibuat (mis. `AST-001`) dan status awal `Tersedia`.
+3. Masuk sebagai `admin.dummy`, lalu buka halaman admin dan filter audit log memakai **Jenis entitas** `ASSET`. Entri baru berisi pelaku pendaftar, aksi **Pendaftaran aset**, dan nilai seluruh field aset.
+4. Coba simpan dengan satu field wajib kosong. Server menolak dengan pesan yang menyebut field yang kurang, dan tidak ada aset baru yang tersimpan.
+5. Coba buka halaman pendaftaran sebagai `peminjam.dummy` atau `admin.dummy`. Kartu **Pendaftaran aset** tidak tampil di dashboard, dan `POST /api/assets` dijawab `403`.
+
 ### Batas tahap saat ini
 
-- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, halaman admin (daftar akun, ubah peran, audit log baca-saja), dan fondasi audit log. Registrasi aset, peminjaman, persetujuan, pemeliharaan, dan halaman riwayat aset belum ada; aplikasi ini belum siap produksi.
+- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, halaman admin (daftar akun, ubah peran, audit log baca-saja), fondasi audit log, dan **pendaftaran aset** (form + nomor unik + audit `ASSET_CREATE`). Peminjaman, persetujuan, pemeliharaan, dan halaman riwayat aset belum ada; aplikasi ini belum siap produksi.
 - **Halaman admin belum lengkap.** Tidak ada tambah/hapus akun maupun penonaktifan akun lewat aplikasi. Audit log hanya bisa dibaca, bukan diubah atau dihapus.
 - **Reset menghapus audit.** `pnpm run db:reset` (atau reset di Docker) mengosongkan database development termasuk seluruh audit log. Itu operasi developer, bukan fitur aplikasi.
 - **Peran bukan kepemilikan.** Staf Lapangan dan Supervisor Sarpras belum boleh memutuskan peminjaman apa pun; batas itu baru ditegakkan di US-09.
-- **Tampilan Vue/Vben aktif.** Login memakai referensi thumbnail Figma dua panel; dashboard dan admin memakai fondasi Vue Vben Admin v5.5.9. Fitur inventaris dan peminjaman tetap belum diaktifkan.
+- **Tampilan Vue/Vben aktif.** Login memakai referensi thumbnail Figma dua panel; dashboard dan admin memakai fondasi Vue Vben Admin v5.5.9. Pendaftaran aset sudah aktif; fitur peminjaman tetap belum diaktifkan.
 - **Satu proses saja.** Sesi dan penghitung login disimpan di memori proses, sehingga semua sesi berakhir saat server/container dimulai ulang dan tidak dibagi antar-instance. Deployment produksi membutuhkan session store bersama dan HTTPS.
 
 ## Memverifikasi instalasi
 
 ```bash
-pnpm run test:frontend # 9 test kontrak klien API/auth/admin
-pnpm test            # 84 test backend
+pnpm run test:frontend # 16 test kontrak klien API/auth/admin/aset
+pnpm test            # 98 test backend
 pnpm run lint
 pnpm build
 docker compose config
@@ -147,7 +159,7 @@ Test memakai database sementara sehingga tidak menyentuh data developer. Untuk s
 
 ## Arsitektur singkat
 
-CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; URL existing tetap dipertahankan. Perubahan data penting—dimulai dari perubahan peran akun—dicatat ke tabel `audit_events` yang append-only dalam transaksi yang sama dengan perubahannya. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
+CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; halaman registrasi aset adalah route Vue `/assets.html` di layout basic yang dibuka lewat kartu Pendaftaran aset di dashboard; URL existing tetap dipertahankan. Perubahan data penting—perubahan peran akun dan pendaftaran aset baru—dicatat ke tabel `audit_events` yang append-only dalam transaksi yang sama dengan perubahannya. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
 
 ```
 apps/web-ele/           sumber aplikasi Vue, router, views, store, entry HTML
