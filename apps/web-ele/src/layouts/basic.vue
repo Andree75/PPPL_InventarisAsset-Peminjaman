@@ -3,18 +3,16 @@ import { computed, markRaw, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { InspectionPanel, LogOut, Settings } from '@vben/icons';
-import { BasicLayout, UserDropdown } from '@vben/layouts';
+import { BasicLayout } from '@vben/layouts';
 import { useAccessStore } from '@vben/stores';
 
 import { ElButton } from 'element-plus';
 
-import { roleNames } from '#/api/core/auth';
 import { useAuthStore } from '#/store/auth';
 
 const authStore = useAuthStore();
 const router = useRouter();
 const accessStore = useAccessStore();
-const description = computed(() => authStore.user ? roleNames[authStore.user.role] : '');
 const menus = computed(() => [
   { icon: markRaw(InspectionPanel), name: 'Dashboard', path: '/dashboard.html' },
   ...(authStore.isAdmin ? [{ icon: markRaw(Settings), name: 'Kelola akun', path: '/admin.html' }] : []),
@@ -68,7 +66,6 @@ async function logout() {
         <ElButton v-if="authStore.sessionError" id="session-retry-button" size="small" :disabled="authStore.sessionLoading" @click="router.go(0)">Coba lagi</ElButton>
         <p v-if="authStore.logoutError" id="logout-error" class="m-0 text-xs text-red-600" role="alert">{{ authStore.logoutError }}</p>
         <ElButton v-if="authStore.user" id="logout-button" ref="logoutButton" :icon="LogOut" :disabled="authStore.loginLoading" @click="logout">{{ authStore.loginLoading ? 'Keluar…' : 'Keluar' }}</ElButton>
-        <UserDropdown :menus="[]" :text="authStore.user?.displayName" :description :enable-shortcut-key="false" @logout="logout" />
       </div>
     </template>
   </BasicLayout>
