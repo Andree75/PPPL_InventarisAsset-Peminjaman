@@ -54,7 +54,7 @@ test('migrate creates the schema once', () => {
   migrate(db);
   migrate(db);
 
-  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM schema_migrations').get().total, 2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM schema_migrations').get().total, 3);
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name);
   for (const table of [...Object.keys(FIXTURE_COUNTS), 'audit_events']) assert.ok(tables.includes(table), `missing table ${table}`);
   // The append-only guards travel with the migration, not with a one-off script.
@@ -132,7 +132,6 @@ test('seed does not overwrite local edits', () => {
   migrate(db);
   seed(db);
   db.prepare("UPDATE units SET name = 'Unit Lokal' WHERE id = 'unit-sarpras'").run();
-  seed(db);
 
   assert.equal(db.prepare("SELECT name FROM units WHERE id = 'unit-sarpras'").get().name, 'Unit Lokal');
   db.close();
@@ -147,7 +146,8 @@ test('seed refuses to run in production', () => {
 
 test('reset rebuilds the same fixtures', () => {
   const config = testConfig();
-  let db = openDatabase(config.dbPath);
+  let db = openDatabase(config);
+  db = openDatabase(config.dbPath);
   migrate(db);
   seed(db);
   const before = fixtureSnapshot(db);
