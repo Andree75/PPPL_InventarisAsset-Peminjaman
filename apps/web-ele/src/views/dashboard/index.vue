@@ -27,6 +27,9 @@ import { useAuthStore } from '#/store/auth';
 
 const authStore = useAuthStore();
 const greeting = computed(() => `Selamat datang, ${authStore.user?.displayName}.`);
+const canRegisterAsset = computed(() =>
+  authStore.user?.role === 'STAFF_LAPANGAN' || authStore.user?.role === 'SUPERVISOR_SARPRAS',
+);
 const summary = ref<{ active: number; admins: number; inactive: number; total: number }>();
 const auditCount = ref(0);
 const summaryLoading = ref(false);
@@ -142,10 +145,17 @@ watch(() => authStore.isAdmin, (isAdmin) => {
         </AnalysisChartCard>
       </div>
 
-      <AnalysisChartCard v-else id="future-feature" role="region" title="Fitur peran Anda" aria-labelledby="future-feature-heading">
-        <h2 id="future-feature-heading" class="visually-hidden">Segera tersedia</h2>
-        <p class="text-sm text-muted-foreground">Fitur inventaris dan peminjaman akan tersedia pada story berikutnya.</p>
-      </AnalysisChartCard>
+      <div v-else class="grid content-start gap-6">
+        <AnalysisChartCard v-if="canRegisterAsset" id="asset-feature" role="region" title="Pendaftaran aset" aria-labelledby="asset-feature-heading">
+          <h2 id="asset-feature-heading" class="visually-hidden">Pendaftaran aset</h2>
+          <p class="mb-4 text-sm text-muted-foreground">Daftarkan aset baru dengan nomor unik, kategori, lokasi, unit, dan penanggung jawab.</p>
+          <ElButton type="primary" @click="open('/assets.html')">Daftarkan aset</ElButton>
+        </AnalysisChartCard>
+        <AnalysisChartCard v-else id="future-feature" role="region" title="Fitur peran Anda" aria-labelledby="future-feature-heading">
+          <h2 id="future-feature-heading" class="visually-hidden">Segera tersedia</h2>
+          <p class="text-sm text-muted-foreground">Fitur inventaris dan peminjaman akan tersedia pada story berikutnya.</p>
+        </AnalysisChartCard>
+      </div>
     </div>
   </div>
 </template>

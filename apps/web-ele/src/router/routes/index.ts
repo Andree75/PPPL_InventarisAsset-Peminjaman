@@ -10,6 +10,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: 'dashboard.html', component: () => import('#/views/dashboard/index.vue'), meta: { title: 'Dashboard' } },
       { path: 'admin.html', component: () => import('#/views/admin/index.vue'), meta: { title: 'Kelola akun' } },
+      { path: 'assets.html', component: () => import('#/views/assets/index.vue'), meta: { title: 'Daftarkan aset' } },
     ],
   },
 ];

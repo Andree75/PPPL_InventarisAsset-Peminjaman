@@ -22,6 +22,11 @@ test('validAuditEvent accepts the contract, null changes, and rejects malformed 
   assert.equal(validAuditEvent(null), false);
 });
 
+test('validAuditEvent accepts ASSET_CREATE events from asset registration', () => {
+  assert.equal(validAuditEvent({ ...event, action: 'ASSET_CREATE', entityType: 'ASSET', entityId: 'asset-laptop-07', changes: { assetNumber: { before: null, after: 'AST-007' }, status: { before: null, after: 'TERSEDIA' } } }), true);
+  assert.equal(validAuditEvent({ ...event, action: 'ASSET_DELETE' }), false);
+});
+
 test('updateRole sends only the documented role payload', async (t) => {
   let count = 0;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
