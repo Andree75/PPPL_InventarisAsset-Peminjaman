@@ -8,8 +8,8 @@ Dokumen teknis untuk pengembang dan reviewer. Panduan pengguna ada di [`../READM
 |---|---|---|
 | Runtime | Node.js **24.2+** | Wajib: `node:sqlite` dan `import.meta.main` untuk skrip seed/reset |
 | HTTP | Express **5** | Satu-satunya dependency runtime |
-| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js`; `001_init.sql` + `002_audit_events.sql` |
-| Audit | Tabel `audit_events` append-only | Service `backend/src/audit.js`; tiga trigger menolak UPDATE, DELETE, dan INSERT ulang id yang sama |
+| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js`; `001_init.sql` + `002_audit_events.sql` + `003_audit_asset_create.sql` |
+| Audit | Tabel `audit_events` append-only | Service `backend/src/audit.js`; aksi `ASSET_UPDATE`, `ASSET_CREATE`, `USER_ROLE_UPDATE`; tiga trigger menolak UPDATE, DELETE, dan INSERT ulang id yang sama |
 | Frontend | Vue 3 + Vben Admin 5.5.9 + Vite | Multi-page di `apps/web-ele/`; output publik `frontend/dist/pages/`, shell admin `frontend/dist/private/` |
 | Test | `node:test` + `node:assert` | `pnpm test` (backend) dan `pnpm run test:frontend` |
 | Lint | ESLint | `pnpm run lint` |
@@ -17,7 +17,7 @@ Dokumen teknis untuk pengembang dan reviewer. Panduan pengguna ada di [`../READM
 
 Keputusan stack beserta alternatif yang ditolak ada di [`adr/ADR-001-stack.md`](adr/ADR-001-stack.md).
 
-**Migrasi frontend Vue/Vben aktif.** Login mengikuti thumbnail referensi Figma dua panel sejauh yang dapat diakses; dashboard/admin memakai komponen Vben. Hanya fitur existing yang diaktifkan: login cookie, profil/role/unit, daftar akun read-only, dan logout. Sidebar berisi Dashboard serta Kelola akun khusus Super Admin; demo, statistik, dan kontrol tanpa API tidak diaktifkan.
+**Migrasi frontend Vue/Vben aktif.** Login mengikuti thumbnail referensi Figma dua panel sejauh yang dapat diakses; dashboard/admin memakai komponen Vben. Hanya fitur existing yang diaktifkan: login cookie, profil/role/unit, daftar akun read-only, logout, dan **pendaftaran aset** (Staf Lapangan/Supervisor Sarpras). Sidebar berisi Dashboard, Kelola akun khusus Super Admin, serta Pendaftaran aset untuk peran pendaftar; demo, statistik, dan kontrol tanpa API tidak diaktifkan.
 
 ADR awal US-00 mencatat fondasi monolit dan SQLite; keputusan frontend statis di ADR tersebut telah digantikan oleh migrasi Vue issue #33. PostgreSQL tetap belum dimigrasikan.
 
@@ -46,10 +46,11 @@ apps/web-ele/                   # sumber Vue multi-page
   login.html, dashboard.html, admin.html
   src/api/core/auth.ts           # fetch same-origin + validasi kontrak API
   src/api/core/admin.ts          # updateRole + listAudit, validasi kontrak audit
+  src/api/core/assets.ts         # createAsset + list referensi (unit/ruangan/pengguna), validasi kontrak aset
   src/store/auth.ts              # login, sesi, logout; bukan sumber otorisasi
   src/router/                    # URL HTML existing
   src/layouts/basic.vue          # shell Vben dan sidebar sesuai role server
-  src/views/                     # login, dashboard, admin (daftar akun + ubah peran + audit read-only)
+  src/views/                     # login, dashboard, admin (daftar akun + ubah peran + audit read-only), assets (form registrasi aset)
 packages/, internal/            # fondasi Vben 5.5.9 (MIT)
 scripts/build-frontend.js       # output publik/private
 frontend/dist/pages/            # root statis (publik)
@@ -73,6 +74,11 @@ Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. S
 | `/api/admin/users` | GET | `SUPER_ADMIN` | `200 {users:[...]}`; anon `401`; peran lain `403` |
 | `/api/admin/users/:username/role` | PATCH | `SUPER_ADMIN` | `200 {user:{...}}`; anon `401`; non-admin `403`; username tidak ada `404`; body salah `400`; bukan JSON `415`; `409 LAST_SUPER_ADMIN` bila menurunkan Super Admin aktif terakhir; peran sama = `200` tanpa event |
 | `/api/admin/audit` | GET | `SUPER_ADMIN` | `200 {events:[...]}` terbaru dulu; filter opsional `entityType=ASSET\|USER` + `entityId`; `entityType` di luar enum atau `entityId` tanpa `entityType` → `400`; method lain `404` |
+| `/api/assets` | POST | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `201 {"asset":{...}}`; nomor `AST-NNN` server-generated, status awal `TERSEDIA`, event `ASSET_CREATE` atomik; anon `401`; peminjam/admin `403`; field wajib kosong, referensi tak dikenal/tidak aktif, atau `assetNumber` dari klien → `400`; bukan JSON `415` |
+| `/api/reference/units` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"units":[{id,code,name}]}` urut `code`; anon `401`; peran lain `403` |
+| `/api/reference/rooms` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"rooms":[{id,code,name,location}]}` hanya aktif, urut `code`; anon `401`; peran lain `403` |
+| `/api/reference/users` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"users":[{id,username,displayName,role,unitId}]}` hanya aktif, urut `username`, tanpa email/hash/token; anon `401`; peran lain `403` |
+| `/assets.html` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` (via dashboard) | Route Vue di layout basic (`views/assets/index.vue`); dibuka lewat kartu Pendaftaran aset di dashboard; otorisasi ditegakkan server pada `POST /api/assets` dan endpoint referensi |
 | `/admin.html` | GET/HEAD | `SUPER_ADMIN` | `200` shell dari `frontend/dist/private/`; anon `302 → /login.html`; peran lain `403` HTML |
 | varian penulisan path admin (`/%61dmin.html`, `/admin%2Ehtml`, `//admin.html`, `/./admin.html`, `/x/%2e%2e/admin.html`) | GET | sama dengan `/admin.html` | guard menormalkan path seperti `express.static`, jadi hasilnya identik: anon `302`, non-admin `403`, admin `200` |
 | `/admin.html/`, `/admin.html/missing` | GET | — | `404` untuk semua peran (tidak pernah membuka shell) |
@@ -91,6 +97,8 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 `PATCH /api/admin/users/:username/role` menerima body tepat `{"role":"<enum 4 peran>"}`, mengembalikan ringkasan user yang sama bentuknya, dan menulis `users.role` + `updated_at` + satu event `USER_ROLE_UPDATE` (`changes.role.before`/`after`) dalam satu transaksi. No-op (role sama) tidak menulis event dan tidak mengubah `updated_at`.
 
 `GET /api/admin/audit` mengembalikan event `{id, action, actor:{username,role}, entityType, entityId, changes, createdAt}`, terurut `created_at DESC, id DESC`. Tidak mengekspos `actor_user_id`, email, atau token. `changes` adalah objek `{field:{before,after}}` dengan `null` sebagai nilai sah. Endpoint read-only: tidak ada route ubah/hapus log, dan method selain GET jatuh ke `404` standar.
+
+`POST /api/assets` mengembalikan `201 {"asset": AssetSummary}` dengan `id`, `assetNumber`, `name`, `category`, `unitId`, `roomId`, `responsibleUserId`, `status` (`TERSEDIA`), `createdAt`, `updatedAt`. Dalam transaksi yang sama dengan INSERT aset, server menulis satu event `ASSET_CREATE` (`entityType ASSET`) dengan `changes` berisi semua field aset (`before: null` → `after: <nilai>`); gagal audit → `500` dan aset tidak tersimpan. Nomor aset `AST-NNN` diturunkan server dari suffix numerik terbesar yang cocok pola `^AST-(\d+)$` + 1 (baris seed `AST-DUMMY-xxx` diabaikan, aset pertama = `AST-001`); `UNIQUE(asset_number)` sebagai backstop dengan satu kali retry derivasi.
 
 ## 4. Keamanan dan perilaku
 
@@ -117,6 +125,7 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 ## 5. Database dan data sintetis
 
 - Lokasi default `data/campusasset.sqlite` (relatif ke root repo); `DATA_DIR` dan `DB_PATH` dapat diubah untuk Node.js lokal. `DB_PATH` harus berada di dalam `DATA_DIR`, jika tidak `pnpm run db:reset` menolak.
+- Skema saat ini 3 migrasi: `001_init.sql` (domain: unit, user, ruangan, aset, peminjaman), `002_audit_events.sql` (tabel `audit_events` append-only + 3 trigger), `003_audit_asset_create.sql` (aksi `ASSET_CREATE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang).
 - Migrasi dan seed berjalan otomatis saat server start. Seed idempoten.
 - Akun dummy (password `CampusAsset!2026`): `staff.dummy`, `peminjam.dummy`, `supervisor.dummy`, `admin.dummy`.
 - `pnpm run db:reset` menghapus file DB development lalu migrasi + seed ulang. Di Docker, restart `app` setelah reset agar proses memakai file baru.
@@ -128,8 +137,8 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 Perintah dasar:
 
 ```bash
-pnpm run test:frontend # 9 test kontrak klien API/auth/admin
-pnpm test          # 84 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi
+pnpm run test:frontend # 16 test kontrak klien API/auth/admin/aset
+pnpm test          # 98 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi, registrasi aset
 pnpm run lint
 pnpm build
 docker compose config
@@ -180,6 +189,40 @@ curl -si -b admin.txt http://localhost:3000/api/admin/users | head -n 12
 curl -si -b admin.txt http://localhost:3000/admin.html | head -n 12
 curl -si http://localhost:3000/admin.html | head -n 3            # 302 ke /login.html
 ```
+
+### Smoke test registrasi aset (PowerShell)
+
+Jalankan dengan data sintetis terisolasi selagi aplikasi hidup (`docker compose up --build -d`). Langkah ini belum dijalankan untuk PR ini — hasil aktual menunggu verifikasi pengguna (T-405); yang tertulis di bawah adalah perilaku yang diharapkan dari kontrak US-04.
+
+```powershell
+# 0. Health -> 200 {"status":"ok","database":"ok"}
+Invoke-WebRequest http://localhost:3000/api/health | Select-Object StatusCode
+
+# 1. Login staf -> 200, cookie sesi disimpan di $staff
+$staffLogin = @{ username = 'staff.dummy'; password = 'CampusAsset!2026' } | ConvertTo-Json
+Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVariable staff `
+  -ContentType 'application/json' -Body $staffLogin | Select-Object StatusCode
+
+# 2. Endpoint referensi -> 200, dipakai dropdown form
+Invoke-WebRequest http://localhost:3000/api/reference/units -WebSession $staff | Select-Object StatusCode
+Invoke-WebRequest http://localhost:3000/api/reference/rooms -WebSession $staff | Select-Object StatusCode
+Invoke-WebRequest http://localhost:3000/api/reference/users -WebSession $staff | Select-Object StatusCode
+
+# 3. Daftarkan satu aset -> 201, nomor AST-NNN + status TERSEDIA
+$asset = @{ name = 'Laptop Smoke 01'; category = 'Elektronik'; unitId = 'unit-sarpras';
+  roomId = 'room-lab-1'; responsibleUserId = 'user-staff' } | ConvertTo-Json
+$r = Invoke-WebRequest http://localhost:3000/api/assets -Method Post -WebSession $staff `
+  -ContentType 'application/json' -Body $asset
+$r.StatusCode; $r.Content
+
+# 4. Event ASSET_CREATE tercatat (login admin, lalu filter ASSET)
+$adminLogin = @{ username = 'admin.dummy'; password = 'CampusAsset!2026' } | ConvertTo-Json
+Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVariable admin `
+  -ContentType 'application/json' -Body $adminLogin | Out-Null
+(Invoke-WebRequest 'http://localhost:3000/api/admin/audit?entityType=ASSET' -WebSession $admin).Content
+```
+
+Verifikasi UI: login sebagai `staff.dummy`, buka dashboard, tekan **Daftarkan aset** pada kartu Pendaftaran aset — form registrasi tampil; isi kelima field dan simpan — halaman menampilkan nomor aset yang dibuat dan status `Tersedia`. Bila tombol tidak membuka form, catat sebagai temuan smoke (T-405): `/assets.html` adalah route Vue di layout basic tanpa entry build terpisah, jadi perilaku load halamannya wajib dipastikan lewat smoke ini.
 
 ### Hasil terukur (US-02, container Linux)
 
