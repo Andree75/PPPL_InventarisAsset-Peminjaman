@@ -1,6 +1,7 @@
 import { basename, dirname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay, clearTimeout } from 'node:timers';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { createAuditLog, nowIso } from './audit.js';
 import { createRoleGuards, denyJson } from './auth/guard.js';
@@ -14,6 +15,8 @@ export { notFound };
 
 const ROLES = ['STAFF_LAPANGAN', 'UNIT_PEMINJAM', 'SUPERVISOR_SARPRAS', 'SUPER_ADMIN'];
 const ENTITY_TYPES = ['ASSET', 'USER'];
+// US-04: only the two operational roles may register assets or read the reference lists (SPEC §3).
+const ASSET_CREATORS = ['SUPERVISOR_SARPRAS', 'STAFF_LAPANGAN'];
 // Query filters and role bodies are bounded so a crafted request cannot force large work per call.
 const MAX_PARAM_LENGTH = 128;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -75,6 +78,40 @@ export function auditRoute(db) {
     if (!valid) return invalid(response);
     response.set('Cache-Control', 'no-store');
     return response.json({ events: audit.list({ entityType, entityId }) });
+  };
+}
+
+// GET /api/reference/units|rooms|users. Mount behind `requireRole(denyJson, ...ASSET_CREATORS)`; read-only,
+// so no write method exists. Only public fields, deterministic order (SPEC §4).
+export function referenceRoute(db, kind) {
+  const queries = {
+    units: {
+      sql: 'SELECT id, code, name FROM units ORDER BY code',
+      shape: (row) => ({ id: row.id, code: row.code, name: row.name }),
+      key: 'units',
+    },
+    rooms: {
+      sql: 'SELECT id, code, name, location FROM rooms WHERE is_active = 1 ORDER BY code',
+      shape: (row) => ({ id: row.id, code: row.code, name: row.name, location: row.location }),
+      key: 'rooms',
+    },
+    users: {
+      sql: 'SELECT id, username, display_name, role, unit_id FROM users WHERE is_active = 1 ORDER BY username',
+      shape: (row) => ({
+        id: row.id,
+        username: row.username,
+        displayName: row.display_name,
+        role: row.role,
+        unitId: row.unit_id,
+      }),
+      key: 'users',
+    },
+  };
+  const query = queries[kind];
+  if (!query) throw new TypeError(`unknown reference list ${kind}`);
+  return function listReference(request, response) {
+    response.set('Cache-Control', 'no-store');
+    return response.json({ [query.key]: db.prepare(query.sql).all().map(query.shape) });
   };
 }
 
@@ -215,6 +252,197 @@ export function patchRoleRoute(db) {
   };
 }
 
+// US-04 field labels for the missing-field message, in contract order (SPEC §4).
+const ASSET_FIELDS = ['name', 'category', 'unitId', 'roomId', 'responsibleUserId'];
+const ASSET_FIELD_LABELS = {
+  name: 'Nama aset',
+  category: 'Kategori',
+  unitId: 'Unit',
+  roomId: 'Lokasi',
+  responsibleUserId: 'Penanggung jawab',
+};
+
+// Public asset summary (OpenAPI AssetSummary): the internal id is already exposed through audit entityId.
+const assetSummary = (row) => ({
+  id: row.id,
+  assetNumber: row.asset_number,
+  name: row.name,
+  category: row.category,
+  unitId: row.unit_id,
+  roomId: row.room_id,
+  responsibleUserId: row.responsible_user_id,
+  status: row.status,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+// Next asset number: largest numeric suffix among AST-NNN numbers, +1. Seed rows (AST-DUMMY-NNN) do not
+// match and are ignored, so the first created asset is AST-001 (SPEC §2.2).
+const ASSET_NUMBER_PATTERN = /^AST-(\d+)$/;
+function nextAssetNumber(db) {
+  let max = 0;
+  for (const { asset_number: assetNumber } of db.prepare('SELECT asset_number FROM assets').all()) {
+    const match = ASSET_NUMBER_PATTERN.exec(assetNumber);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return `AST-${String(max + 1).padStart(3, '0')}`;
+}
+
+// POST /api/assets. Mount behind `requireRole(denyJson, ...ASSET_CREATORS)`; the session checks are
+// repeated here because the contract's order is 401 -> 403 -> body checks.
+export function createAssetRoute(db) {
+  const audit = createAuditLog(db);
+  const assetBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function createAsset(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (!ASSET_CREATORS.includes(request.user.role)) return denyJson(response, 403, 'FORBIDDEN');
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      // Not parsed at all: wait until the bytes are consumed so nothing is left to send afterwards.
+      return answerAfterBody(request, response, onBody);
+    }
+    // The strict parser throws synchronously for a null/primitive body, so the call itself is guarded.
+    try {
+      assetBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    // A parser that already answered (413 is answered while reading) wins; nothing is left to send.
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      // Called from the parser callback and from 'end', so it must never answer twice.
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const body = request.body;
+      // Exact keys only: a client-supplied assetNumber is rejected, the number is server-generated (SPEC §4).
+      // Absent keys are missing fields, not a shape error, so they are named by the message below.
+      const shapeOk = body !== null && typeof body === 'object' && !Array.isArray(body) &&
+        Object.keys(body).every((field) => ASSET_FIELDS.includes(field)) &&
+        Object.values(body).every((value) => typeof value === 'string');
+      if (!shapeOk) return invalid(response);
+
+      const text = (value) => (typeof value === 'string' ? value.trim() : '');
+      const values = {
+        name: text(body.name),
+        category: text(body.category),
+        unitId: text(body.unitId),
+        roomId: text(body.roomId),
+        responsibleUserId: text(body.responsibleUserId),
+      };
+      // Every required field is named at once, in contract order (SPEC §4).
+      const missing = ASSET_FIELDS.filter((field) => values[field] === '');
+      if (missing.length > 0) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Field wajib belum diisi: ${missing.map((field) => ASSET_FIELD_LABELS[field]).join(', ')}.`,
+          },
+        });
+      }
+      if (values.name.length > 128 || values.category.length > 64 ||
+        values.unitId.length > 128 || values.roomId.length > 128 ||
+        values.responsibleUserId.length > 128) {
+        return invalid(response);
+      }
+
+      // Foreign keys are re-read now, inside the same synchronous block as the write below, so no other
+      // request can separate the check from the insert (SEC-30).
+      if (!db.prepare('SELECT 1 AS found FROM units WHERE id = ?').get(values.unitId)) {
+        return missingReference('Unit tidak ditemukan.');
+      }
+      if (!db.prepare('SELECT 1 AS found FROM rooms WHERE id = ? AND is_active = 1').get(values.roomId)) {
+        return missingReference('Lokasi tidak ditemukan.');
+      }
+      if (!db.prepare('SELECT 1 AS found FROM users WHERE id = ? AND is_active = 1').get(values.responsibleUserId)) {
+        return missingReference('Penanggung jawab tidak ditemukan atau tidak aktif.');
+      }
+
+      // One timestamp for the row and its event; derivation, insert and audit share one transaction, so a
+      // failure undoes the asset and answers 500. A UNIQUE collision re-derives once in a fresh transaction.
+      const created = createAssetOnce(values);
+      if (!created) {
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+      response.set('Cache-Control', 'no-store');
+      return response.status(201).json({ asset: created });
+    }
+
+    function missingReference(message) {
+      return response.status(400).set('Cache-Control', 'no-store')
+        .json({ error: { code: 'VALIDATION_ERROR', message } });
+    }
+
+    // Derives the number, inserts the asset and appends the ASSET_CREATE event in one synchronous
+    // transaction. Returns the public summary, or null when the audit failed (rolled back) or the number
+    // collided twice.
+    function createAssetOnce(values) {
+      const attempt = () => {
+        const createdAt = nowIso();
+        const assetId = randomUUID();
+        return audit.withAudit(() => {
+          const assetNumber = nextAssetNumber(db);
+          db.prepare(
+            `INSERT INTO assets
+              (id, asset_number, name, category, unit_id, room_id, responsible_user_id, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            assetId, assetNumber, values.name, values.category, values.unitId, values.roomId,
+            values.responsibleUserId, 'TERSEDIA', createdAt, createdAt,
+          );
+          audit.append({
+            action: 'ASSET_CREATE',
+            actor: request.user,
+            entityType: 'ASSET',
+            entityId: assetId,
+            changes: {
+              assetNumber: { before: null, after: assetNumber },
+              name: { before: null, after: values.name },
+              category: { before: null, after: values.category },
+              unitId: { before: null, after: values.unitId },
+              roomId: { before: null, after: values.roomId },
+              responsibleUserId: { before: null, after: values.responsibleUserId },
+              status: { before: null, after: 'TERSEDIA' },
+            },
+            createdAt,
+          });
+          return assetSummary(db.prepare('SELECT * FROM assets WHERE id = ?').get(assetId));
+        });
+      };
+      try {
+        return attempt();
+      } catch (error) {
+        // Only a number collision is retried: an audit failure must stay a 500, never a second attempt.
+        if (error?.message?.includes('UNIQUE constraint failed: assets.asset_number')) {
+          try {
+            return attempt();
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      }
+    }
+  };
+}
+
 // Body errors from the bounded JSON parser: oversize 413, malformed 400. Answers before the generic 500 so a bad
 // body is never reported as a server fault. A function, not an arrow: Express only treats 4-argument ones as
 // error handlers.
@@ -275,6 +503,13 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
   // US-03. Only GET is mounted on the audit log, so every write method falls through to the standard 404.
   app.patch('/api/admin/users/:username/role', requireRole(denyJson, 'SUPER_ADMIN'), patchRoleRoute(db));
   app.get('/api/admin/audit', requireRole(denyJson, 'SUPER_ADMIN'), auditRoute(db));
+
+  // US-04. POST creates the asset; only GET is mounted on the reference lists, so every write method
+  // falls through to the standard 404.
+  app.post('/api/assets', requireRole(denyJson, ...ASSET_CREATORS), createAssetRoute(db));
+  app.get('/api/reference/units', requireRole(denyJson, ...ASSET_CREATORS), referenceRoute(db, 'units'));
+  app.get('/api/reference/rooms', requireRole(denyJson, ...ASSET_CREATORS), referenceRoute(db, 'rooms'));
+  app.get('/api/reference/users', requireRole(denyJson, ...ASSET_CREATORS), referenceRoute(db, 'users'));
 
   // Decision 404 keeps the standard status/body but must not be cached (SPEC §3).
   app.post(
