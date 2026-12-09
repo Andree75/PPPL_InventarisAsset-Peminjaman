@@ -82,7 +82,6 @@ const patchLocation = (baseUrl, cookie, id, body) => asUser(baseUrl, `/api/asset
 });
 
 const eventCount = (db) => db.prepare('SELECT COUNT(*) AS total FROM audit_events').get().total;
-const assetCount = (db) => db.prepare('SELECT COUNT(*) AS total FROM assets').get().total;
 const assetRow = (db, id) => db.prepare('SELECT * FROM assets WHERE id = ?').get(id);
 // Test setup only: puts a fixture asset into the "from" status the matrix case needs. The machine itself
 // is never bypassed by a route; only this direct SQL setup may set a status without an event.
@@ -483,8 +482,10 @@ test('a failed audit insert rolls the status and location changes back and answe
     assert.equal(eventCount(db), 1);
     assert.equal(db.isTransaction, false, 'the connection must not stay in a transaction');
     // Later changes still work, proving the rollback left a usable connection.
-    assert.equal((await patchStatus(baseUrl, staff, asset.id, { toStatus: 'PERBAIKAN' })).status, 200);
+    // The location move goes first: once the status is PERBAIKAN the asset may no longer move
+    // (SPEC §5, DECISION C - location changes need TERSEDIA).
     assert.equal((await patchLocation(baseUrl, staff, asset.id, { roomId: 'room-lab-2' })).status, 200);
+    assert.equal((await patchStatus(baseUrl, staff, asset.id, { toStatus: 'PERBAIKAN' })).status, 200);
     assert.equal(eventCount(db), 3);
   });
 });
