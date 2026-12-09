@@ -27,6 +27,11 @@ test('validAuditEvent accepts ASSET_CREATE events from asset registration', () =
   assert.equal(validAuditEvent({ ...event, action: 'ASSET_DELETE' }), false);
 });
 
+test('validAuditEvent accepts ASSET_STATUS_CHANGE and ASSET_LOCATION_CHANGE events', () => {
+  assert.equal(validAuditEvent({ ...event, action: 'ASSET_STATUS_CHANGE', entityType: 'ASSET', entityId: 'asset-laptop-07', changes: { status: { before: 'TERSEDIA', after: 'PERBAIKAN' } } }), true);
+  assert.equal(validAuditEvent({ ...event, action: 'ASSET_LOCATION_CHANGE', entityType: 'ASSET', entityId: 'asset-laptop-07', changes: { roomId: { before: 'room-lab-1', after: 'room-lab-2' } } }), true);
+});
+
 test('updateRole sends only the documented role payload', async (t) => {
   let count = 0;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -76,3 +81,4 @@ test('apiRequest preserves plain-text server errors from role updates', async (t
     });
   }
 });
+
