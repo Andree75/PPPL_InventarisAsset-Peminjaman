@@ -54,6 +54,8 @@ const filterType = ref('');
 const filterId = ref('');
 const actionNames: Record<AuditEvent['action'], string> = {
   ASSET_CREATE: 'Pendaftaran aset',
+  ASSET_LOCATION_CHANGE: 'Perubahan lokasi aset',
+  ASSET_STATUS_CHANGE: 'Perubahan status aset',
   ASSET_UPDATE: 'Perubahan aset',
   USER_ROLE_UPDATE: 'Perubahan peran pengguna',
 };
@@ -310,3 +312,4 @@ onMounted(() => {
     </ElCard>
   </div>
 </template>
+
