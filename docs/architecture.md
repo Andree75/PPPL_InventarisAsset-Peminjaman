@@ -8,8 +8,8 @@ Dokumen teknis untuk pengembang dan reviewer. Panduan pengguna ada di [`../READM
 |---|---|---|
 | Runtime | Node.js **24.2+** | Wajib: `node:sqlite` dan `import.meta.main` untuk skrip seed/reset |
 | HTTP | Express **5** | Satu-satunya dependency runtime |
-| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js`; `001_init.sql` + `002_audit_events.sql` + `003_audit_asset_create.sql` |
-| Audit | Tabel `audit_events` append-only | Service `backend/src/audit.js`; aksi `ASSET_UPDATE`, `ASSET_CREATE`, `USER_ROLE_UPDATE`; tiga trigger menolak UPDATE, DELETE, dan INSERT ulang id yang sama |
+| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js`; `001_init.sql` + `002_audit_events.sql` + `003_audit_asset_create.sql` + `004_audit_asset_transition.sql` |
+| Audit | Tabel `audit_events` append-only | Service `backend/src/audit.js`; aksi `ASSET_UPDATE`, `ASSET_CREATE`, `ASSET_STATUS_CHANGE`, `ASSET_LOCATION_CHANGE`, `USER_ROLE_UPDATE`; tiga trigger menolak UPDATE, DELETE, dan INSERT ulang id yang sama |
 | Frontend | Vue 3 + Vben Admin 5.5.9 + Vite | Multi-page di `apps/web-ele/`; output publik `frontend/dist/pages/`, shell admin `frontend/dist/private/` |
 | Test | `node:test` + `node:assert` | `pnpm test` (backend) dan `pnpm run test:frontend` |
 | Lint | ESLint | `pnpm run lint` |
@@ -42,11 +42,12 @@ backend/src/
     seed.js        # data sintetis idempoten
     reset.js       # hapus DB development lalu migrasi+seed
   audit.js         # append-only audit + withAudit (transaksi bersama perubahan data)
+  transitions.js   # state machine status aset: tabel transisi, canTransition, manualTransitions (US-05)
 apps/web-ele/                   # sumber Vue multi-page
   login.html, dashboard.html, admin.html
   src/api/core/auth.ts           # fetch same-origin + validasi kontrak API
   src/api/core/admin.ts          # updateRole + listAudit, validasi kontrak audit
-  src/api/core/assets.ts         # createAsset + list referensi (unit/ruangan/pengguna), validasi kontrak aset
+  src/api/core/assets.ts         # createAsset + updateAssetStatus/updateAssetLocation + MANUAL_TRANSITIONS (cermin tabel backend) + list referensi (unit/ruangan/pengguna), validasi kontrak aset
   src/store/auth.ts              # login, sesi, logout; bukan sumber otorisasi
   src/router/                    # URL HTML existing
   src/layouts/basic.vue          # shell Vben dan sidebar sesuai role server
@@ -75,10 +76,12 @@ Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. S
 | `/api/admin/users/:username/role` | PATCH | `SUPER_ADMIN` | `200 {user:{...}}`; anon `401`; non-admin `403`; username tidak ada `404`; body salah `400`; bukan JSON `415`; `409 LAST_SUPER_ADMIN` bila menurunkan Super Admin aktif terakhir; peran sama = `200` tanpa event |
 | `/api/admin/audit` | GET | `SUPER_ADMIN` | `200 {events:[...]}` terbaru dulu; filter opsional `entityType=ASSET\|USER` + `entityId`; `entityType` di luar enum atau `entityId` tanpa `entityType` → `400`; method lain `404` |
 | `/api/assets` | POST | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `201 {"asset":{...}}`; nomor `AST-NNN` server-generated, status awal `TERSEDIA`, event `ASSET_CREATE` atomik; anon `401`; peminjam/admin `403`; field wajib kosong, referensi tak dikenal/tidak aktif, atau `assetNumber` dari klien → `400`; bukan JSON `415` |
+| `/api/assets/:id/status` | PATCH | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"asset":{...}}`; body tepat `{"toStatus"}`; hanya 5 transisi manual (lihat subbagian state machine di bawah), sisanya `409 TRANSITION_NOT_ALLOWED`; event `ASSET_STATUS_CHANGE` atomik; anon `401`; peminjam/admin `403`; `toStatus` tak dikenal → `400`; bukan JSON `415` |
+| `/api/assets/:id/location` | PATCH | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"asset":{...}}`; body tepat `{"roomId"}`; hanya saat status `TERSEDIA`, bila tidak `409 TRANSITION_NOT_ALLOWED`; event `ASSET_LOCATION_CHANGE` atomik; ruangan tak dikenal/tidak aktif → `400`; anon `401`; peminjam/admin `403`; bukan JSON `415` |
 | `/api/reference/units` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"units":[{id,code,name}]}` urut `code`; anon `401`; peran lain `403` |
 | `/api/reference/rooms` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"rooms":[{id,code,name,location}]}` hanya aktif, urut `code`; anon `401`; peran lain `403` |
 | `/api/reference/users` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"users":[{id,username,displayName,role,unitId}]}` hanya aktif, urut `username`, tanpa email/hash/token; anon `401`; peran lain `403` |
-| `/assets.html` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` (via dashboard) | Route Vue di layout basic (`views/assets/index.vue`); dibuka lewat kartu Pendaftaran aset di dashboard; otorisasi ditegakkan server pada `POST /api/assets` dan endpoint referensi |
+| `/assets.html` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` (via dashboard) | Route Vue di layout basic (`views/assets/index.vue`); dibuka lewat kartu Pendaftaran aset di dashboard; blok aset yang baru didaftar memuat kontrol ubah status/lokasi; otorisasi ditegakkan server pada `POST /api/assets`, dua PATCH, dan endpoint referensi |
 | `/admin.html` | GET/HEAD | `SUPER_ADMIN` | `200` shell dari `frontend/dist/private/`; anon `302 → /login.html`; peran lain `403` HTML |
 | varian penulisan path admin (`/%61dmin.html`, `/admin%2Ehtml`, `//admin.html`, `/./admin.html`, `/x/%2e%2e/admin.html`) | GET | sama dengan `/admin.html` | guard menormalkan path seperti `express.static`, jadi hasilnya identik: anon `302`, non-admin `403`, admin `200` |
 | `/admin.html/`, `/admin.html/missing` | GET | — | `404` untuk semua peran (tidak pernah membuka shell) |
@@ -90,6 +93,19 @@ Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. S
 
 Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 405.
 
+### State machine status aset
+
+Satu-satunya sumber kebenaran transisi status adalah `backend/src/transitions.js` (SPEC US-05 §3): fungsi `canTransition(from, to, {viaFlow})` memutuskan satu transisi, `manualTransitions(from)` mengembalikan target manual yang valid dari satu status, dan alur peminjaman/pengembalian (US-08–US-10) memanggil fungsi mesin yang sama dari sisi server. Frontend hanya menampilkan transisi manual yang valid lewat cermin `MANUAL_TRANSITIONS` di `src/api/core/assets.ts`; server tetap menegakkan dan menjawab `409` untuk apa pun di luar daftar.
+
+| Dari \ Ke | TERSEDIA | DIPINJAM | PERBAIKAN | RUSAK |
+|---|---|---|---|---|
+| **TERSEDIA** | — | ✅ hanya lewat alur pinjam | ✅ manual | ✅ manual |
+| **DIPINJAM** | ✅ hanya lewat alur kembali | — | ✅ hanya lewat alur kembali | ✅ hanya lewat alur kembali |
+| **PERBAIKAN** | ✅ manual | ❌ | — | ✅ manual |
+| **RUSAK** | ❌ | ❌ | ✅ manual | — |
+
+Lima transisi manual lewat `PATCH /api/assets/:id/status`: `TERSEDIA → PERBAIKAN`, `TERSEDIA → RUSAK`, `PERBAIKAN → TERSEDIA`, `PERBAIKAN → RUSAK`, `RUSAK → PERBAIKAN`. Transisi ke status yang sama dan pasangan lain ditolak. Ubah lokasi (`PATCH /api/assets/:id/location`) hanya saat status `TERSEDIA`; pindah ke ruangan yang sama dijawab `200` tanpa event (no-op).
+
 ### Field API admin
 
 `GET /api/admin/users` hanya mengembalikan `username`, `displayName`, `role`, `unitId`, `isActive`, terurut menurut `username`. Tidak ada ID internal, email, password hash, atau timestamp. Seluruh respons `Cache-Control: no-store`.
@@ -100,16 +116,19 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 
 `POST /api/assets` mengembalikan `201 {"asset": AssetSummary}` dengan `id`, `assetNumber`, `name`, `category`, `unitId`, `roomId`, `responsibleUserId`, `status` (`TERSEDIA`), `createdAt`, `updatedAt`. Dalam transaksi yang sama dengan INSERT aset, server menulis satu event `ASSET_CREATE` (`entityType ASSET`) dengan `changes` berisi semua field aset (`before: null` → `after: <nilai>`); gagal audit → `500` dan aset tidak tersimpan. Nomor aset `AST-NNN` diturunkan server dari suffix numerik terbesar yang cocok pola `^AST-(\d+)$` + 1 (baris seed `AST-DUMMY-xxx` diabaikan, aset pertama = `AST-001`); `UNIQUE(asset_number)` sebagai backstop dengan satu kali retry derivasi.
 
+`PATCH /api/assets/:id/status` menerima body tepat `{"toStatus"}` dan `PATCH /api/assets/:id/location` body tepat `{"roomId"}`; keduanya mengembalikan `200 {"asset": AssetSummary}`. Transisi diperiksa `backend/src/transitions.js`: lima transisi manual diizinkan, transisi alur (`TERSEDIA → DIPINJAM`, `DIPINJAM → *`) dijawab `409 TRANSITION_NOT_ALLOWED` dengan pesan yang menyebut status lama, status tujuan, dan alasan, dan transisi ke status yang sama atau status tak dikenal juga ditolak. Perubahan status/lokasi ditulis bersama satu event audit (`ASSET_STATUS_CHANGE` dengan `changes.status.before`/`after`, `ASSET_LOCATION_CHANGE` dengan `changes.roomId.before`/`after`) dalam satu transaksi `withAudit`; kegagalan audit → `500` dan data tidak berubah. Pindah ke ruangan yang sama dijawab `200` tanpa event (no-op). Ubah lokasi hanya saat status `TERSEDIA`; ruangan harus ada dan aktif.
+
 ## 4. Keamanan dan perilaku
 
 - **Root mengikuti sesi.** `GET`/`HEAD` `/` dan `/index.html` dijawab route sebelum static: `302` ke `/dashboard.html` bila `resolveSession` menemukan sesi aktif, ke `/login.html` bila tidak, selalu `Cache-Control: no-store`. Karena sesi dibaca ulang dari DB, akun nonaktif diperlakukan seperti anonymous. Method lain jatuh ke `404` standar. **Residual SEC-20 (low):** varian ejaan `index.html` yang dinormalisasi static server dapat menyajikan placeholder publik `200`, bukan redirect; tidak ada data akun atau bypass otorisasi dan diterima untuk US-02.
 
 - **Peran berasal dari server.** `resolveSession` membaca ulang baris `users` aktif pada setiap request. Role/unit/username di body, query, header, atau JavaScript klien tidak pernah dipercaya. Perubahan peran atau `is_active=0` langsung berlaku pada request berikutnya tanpa login ulang.
+- **State machine status aset.** Transisi status hanya ditegakkan server oleh `backend/src/transitions.js`; frontend hanya menampilkan transisi manual yang valid (cermin `MANUAL_TRANSITIONS`) dan server tetap menolak yang lain dengan `409 TRANSITION_NOT_ALLOWED`. Ubah lokasi hanya saat `TERSEDIA`; tanpa endpoint ubah/hapus log audit.
 - **Sesi** adalah token acak di `Map` in-memory (token di-hash SHA-256 sebagai kunci), TTL 8 jam, cookie `HttpOnly; SameSite=Strict; Path=/` (plus `Secure` bila `NODE_ENV=production`). Restart proses menghapus semua sesi.
 - **Rate limit login** in-memory: 5 kegagalan per kombinasi IP+username (username dinormalisasi trim + lowercase) dalam 10 menit, lalu `429 LOGIN_RATE_LIMITED` dengan `Retry-After`.
 - **Origin check** pada POST auth: `Origin` yang host-nya berbeda dari `Host` ditolak `403 ORIGIN_NOT_ALLOWED`. Tidak ada CORS.
 - **Batas body**: 16 KB, `Content-Type` harus JSON, timeout baca 10 detik.
-- **Pesan error** memakai envelope `{error:{code,message}}` dengan kode `AUTHENTICATION_REQUIRED`, `FORBIDDEN`, `INVALID_CREDENTIALS`, `VALIDATION_ERROR`, `LOGIN_RATE_LIMITED`.
+- **Pesan error** memakai envelope `{error:{code,message}}` dengan kode `AUTHENTICATION_REQUIRED`, `FORBIDDEN`, `INVALID_CREDENTIALS`, `VALIDATION_ERROR`, `TRANSITION_NOT_ALLOWED`, `LOGIN_RATE_LIMITED`.
 - **Cache**: semua respons auth, `/api/admin/users`, dan `/admin.html` (termasuk penolakan dan redirect) memakai `Cache-Control: no-store`; HTML yang dihasilkan server juga `X-Content-Type-Options: nosniff`. Route keputusan juga `no-store` pada `401`, `403`, dan `404`.
 - **Audit append-only.** `audit_events` hanya bisa ditambah. Tiga trigger `RAISE(ABORT)` menolak `UPDATE`, `DELETE`, dan `INSERT` dengan `id` yang sudah ada (menutup `INSERT OR REPLACE`, yang menimpa baris tanpa memicu trigger update/delete). Tidak ada route maupun tombol untuk mengubah atau menghapus log. Snapshot `actor_username`/`actor_role` menjaga riwayat tetap benar setelah akun berubah.
 - **Audit atomik dengan perubahan data.** `withAudit` menjalankan `BEGIN` → perubahan data → `INSERT` audit → `COMMIT`; error apa pun `ROLLBACK` dan route menjawab `500 Internal server error` tanpa data berubah. Tidak ada event yatim dan tidak ada perubahan data tanpa log.
@@ -125,7 +144,7 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 ## 5. Database dan data sintetis
 
 - Lokasi default `data/campusasset.sqlite` (relatif ke root repo); `DATA_DIR` dan `DB_PATH` dapat diubah untuk Node.js lokal. `DB_PATH` harus berada di dalam `DATA_DIR`, jika tidak `pnpm run db:reset` menolak.
-- Skema saat ini 3 migrasi: `001_init.sql` (domain: unit, user, ruangan, aset, peminjaman), `002_audit_events.sql` (tabel `audit_events` append-only + 3 trigger), `003_audit_asset_create.sql` (aksi `ASSET_CREATE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang).
+- Skema saat ini 4 migrasi: `001_init.sql` (domain: unit, user, ruangan, aset, peminjaman), `002_audit_events.sql` (tabel `audit_events` append-only + 3 trigger), `003_audit_asset_create.sql` (aksi `ASSET_CREATE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang), `004_audit_asset_transition.sql` (aksi `ASSET_STATUS_CHANGE` + `ASSET_LOCATION_CHANGE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang).
 - Migrasi dan seed berjalan otomatis saat server start. Seed idempoten.
 - Akun dummy (password `CampusAsset!2026`): `staff.dummy`, `peminjam.dummy`, `supervisor.dummy`, `admin.dummy`.
 - `pnpm run db:reset` menghapus file DB development lalu migrasi + seed ulang. Di Docker, restart `app` setelah reset agar proses memakai file baru.
@@ -137,8 +156,8 @@ Method yang tidak didefinisikan pada rute di atas jatuh ke 404 standar, bukan 40
 Perintah dasar:
 
 ```bash
-pnpm run test:frontend # 16 test kontrak klien API/auth/admin/aset
-pnpm test          # 98 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi, registrasi aset
+pnpm run test:frontend # 24 test kontrak klien API/auth/admin/aset/status-lokasi
+pnpm test          # 113 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi, registrasi aset, state machine status/lokasi
 pnpm run lint
 pnpm build
 docker compose config
@@ -223,6 +242,57 @@ Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVari
 ```
 
 Verifikasi UI: login sebagai `staff.dummy`, buka dashboard, tekan **Daftarkan aset** pada kartu Pendaftaran aset — form registrasi tampil; isi kelima field dan simpan — halaman menampilkan nomor aset yang dibuat dan status `Tersedia`. Bila tombol tidak membuka form, catat sebagai temuan smoke (T-405): `/assets.html` adalah route Vue di layout basic tanpa entry build terpisah, jadi perilaku load halamannya wajib dipastikan lewat smoke ini.
+
+### Smoke test ubah status/lokasi aset (PowerShell)
+
+Jalankan dengan data sintetis terisolasi selagi aplikasi hidup (`docker compose up --build -d`). Langkah ini belum dijalankan — hasil aktual menunggu verifikasi pengguna (T-505); yang tertulis di bawah adalah perilaku yang diharapkan dari kontrak US-05.
+
+```powershell
+# 0. Health -> 200 {"status":"ok","database":"ok"}
+Invoke-WebRequest http://localhost:3000/api/health | Select-Object StatusCode
+
+# 1. Login staf -> 200, cookie sesi disimpan di $staff
+$staffLogin = @{ username = 'staff.dummy'; password = 'CampusAsset!2026' } | ConvertTo-Json
+Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVariable staff `
+  -ContentType 'application/json' -Body $staffLogin | Select-Object StatusCode
+
+# 2. Daftarkan satu aset -> 201, nomor AST-NNN + status TERSEDIA (lihat smoke registrasi)
+$asset = @{ name = 'Laptop Smoke 02'; category = 'Elektronik'; unitId = 'unit-sarpras';
+  roomId = 'room-lab-1'; responsibleUserId = 'user-staff' } | ConvertTo-Json
+$r = Invoke-WebRequest http://localhost:3000/api/assets -Method Post -WebSession $staff `
+  -ContentType 'application/json' -Body $asset
+$assetId = ($r.Content | ConvertFrom-Json).asset.id
+
+# 3. Ubah status TERSEDIA -> PERBAIKAN -> 200, event ASSET_STATUS_CHANGE tercatat
+$status = @{ toStatus = 'PERBAIKAN' } | ConvertTo-Json
+Invoke-WebRequest http://localhost:3000/api/assets/$assetId/status -Method Patch -WebSession $staff `
+  -ContentType 'application/json' -Body $status | Select-Object StatusCode
+
+# 4. Ubah lokasi saat PERBAIKAN -> 409 TRANSITION_NOT_ALLOWED, lokasi tidak berubah
+$loc = @{ roomId = 'room-lab-2' } | ConvertTo-Json
+try { Invoke-WebRequest http://localhost:3000/api/assets/$assetId/location -Method Patch -WebSession $staff `
+  -ContentType 'application/json' -Body $loc } catch { [int]$_.Exception.Response.StatusCode }
+
+# 5. Ubah status PERBAIKAN -> TERSEDIA -> 200, lalu ubah lokasi -> 200
+$status = @{ toStatus = 'TERSEDIA' } | ConvertTo-Json
+Invoke-WebRequest http://localhost:3000/api/assets/$assetId/status -Method Patch -WebSession $staff `
+  -ContentType 'application/json' -Body $status | Select-Object StatusCode
+Invoke-WebRequest http://localhost:3000/api/assets/$assetId/location -Method Patch -WebSession $staff `
+  -ContentType 'application/json' -Body $loc | Select-Object StatusCode
+
+# 6. Transisi alur lewat endpoint manual -> 409 (mis. TERSEDIA -> DIPINJAM)
+$status = @{ toStatus = 'DIPINJAM' } | ConvertTo-Json
+try { Invoke-WebRequest http://localhost:3000/api/assets/$assetId/status -Method Patch -WebSession $staff `
+  -ContentType 'application/json' -Body $status } catch { [int]$_.Exception.Response.StatusCode }
+
+# 7. Event ASSET_STATUS_CHANGE + ASSET_LOCATION_CHANGE tercatat (login admin, filter ASSET)
+$adminLogin = @{ username = 'admin.dummy'; password = 'CampusAsset!2026' } | ConvertTo-Json
+Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVariable admin `
+  -ContentType 'application/json' -Body $adminLogin | Out-Null
+(Invoke-WebRequest 'http://localhost:3000/api/admin/audit?entityType=ASSET' -WebSession $admin).Content
+```
+
+Verifikasi UI: login sebagai `staff.dummy`, daftarkan satu aset lewat dashboard — blok aset yang baru didaftar menampilkan kontrol **Ubah status dan lokasi**; pilih status **Perbaikan** dan simpan — halaman menampilkan status baru dan tautan ke audit log; kontrol lokasi tidak tampil selagi status `Perbaikan`, hanya keterangan alasannya; ubah status kembali ke **Tersedia**, lalu ubah lokasi — halaman menampilkan lokasi baru.
 
 ### Hasil terukur (US-02, container Linux)
 
