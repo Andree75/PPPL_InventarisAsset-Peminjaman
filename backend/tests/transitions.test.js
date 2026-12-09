@@ -483,8 +483,10 @@ test('a failed audit insert rolls the status and location changes back and answe
     assert.equal(eventCount(db), 1);
     assert.equal(db.isTransaction, false, 'the connection must not stay in a transaction');
     // Later changes still work, proving the rollback left a usable connection.
-    assert.equal((await patchStatus(baseUrl, staff, asset.id, { toStatus: 'PERBAIKAN' })).status, 200);
+    // The location move goes first: once the status is PERBAIKAN the asset may no longer move
+    // (SPEC §5, DECISION C - location changes need TERSEDIA).
     assert.equal((await patchLocation(baseUrl, staff, asset.id, { roomId: 'room-lab-2' })).status, 200);
+    assert.equal((await patchStatus(baseUrl, staff, asset.id, { toStatus: 'PERBAIKAN' })).status, 200);
     assert.equal(eventCount(db), 3);
   });
 });
