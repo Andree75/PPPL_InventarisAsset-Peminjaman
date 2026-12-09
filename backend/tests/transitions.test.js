@@ -82,7 +82,6 @@ const patchLocation = (baseUrl, cookie, id, body) => asUser(baseUrl, `/api/asset
 });
 
 const eventCount = (db) => db.prepare('SELECT COUNT(*) AS total FROM audit_events').get().total;
-const assetCount = (db) => db.prepare('SELECT COUNT(*) AS total FROM assets').get().total;
 const assetRow = (db, id) => db.prepare('SELECT * FROM assets WHERE id = ?').get(id);
 // Test setup only: puts a fixture asset into the "from" status the matrix case needs. The machine itself
 // is never bypassed by a route; only this direct SQL setup may set a status without an event.
