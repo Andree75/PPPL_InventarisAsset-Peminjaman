@@ -2,7 +2,7 @@
 
 CampusAsset adalah aplikasi web untuk mengelola siklus hidup aset kampus—registrasi, penempatan, mutasi, peminjaman, pemeliharaan, hingga penghapusan—dengan jejak audit lengkap dan akses berbasis peran. Aplikasi ini menyatukan data aset dengan aturan status yang tegas, peminjaman bebas bentrok, dan riwayat mutasi yang dapat ditelusuri.
 
-Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, halaman admin dengan kontrol ubah peran dan audit log baca-saja, pendaftaran aset bernomor unik, akun dummy, serta pengelolaan data simulasi.
+Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, halaman admin dengan kontrol ubah peran dan audit log baca-saja, pendaftaran aset bernomor unik, ubah status dan lokasi aset lewat state machine, akun dummy, serta pengelolaan data simulasi.
 
 > **Simulasi pendidikan:** seluruh akun dan data bersifat fiktif serta tidak menggunakan data pengguna nyata. Peran dan alur dalam aplikasi merupakan simulasi, bukan representasi struktur atau SOP UISI.
 
@@ -68,7 +68,7 @@ Buka **http://localhost:3000**. Server langsung mengarahkan Anda: tanpa sesi akt
 | Alamat utama | `http://localhost:3000/` | Mengarahkan ke login (belum masuk) atau dashboard (sudah masuk) |
 | Login | `http://localhost:3000/login.html` | Masuk dengan akun dummy |
 | Dashboard | `http://localhost:3000/dashboard.html` | Profil akun dan fitur yang tersedia untuk peran Anda |
-| Pendaftaran aset | `http://localhost:3000/assets.html` | Form pendaftaran aset baru; hanya Staf Lapangan dan Supervisor Sarpras, dibuka lewat kartu **Pendaftaran aset** di dashboard |
+| Pendaftaran aset | `http://localhost:3000/assets.html` | Form pendaftaran aset baru; hanya Staf Lapangan dan Supervisor Sarpras, dibuka lewat kartu **Pendaftaran aset** di dashboard; aset yang baru didaftar bisa diubah status/lokasinya di halaman yang sama |
 | Halaman admin | `http://localhost:3000/admin.html` | Daftar akun, ubah peran, dan audit log baca-saja; hanya untuk Super Admin |
 | Health check | `http://localhost:3000/api/health` | Status aplikasi dan database |
 
@@ -107,6 +107,8 @@ Otorisasi diperiksa di server pada setiap request memakai peran akun dari databa
 
 **Pendaftaran aset** hanya boleh oleh Staf Lapangan dan Supervisor Sarpras (Unit Peminjam dan Super Admin ditolak `403`). Petugas mengisi nama, kategori, lokasi, unit, dan penanggung jawab; **nomor aset dibuat otomatis oleh server** dengan format `AST-NNN` (mis. `AST-001`, `AST-002`) dan dijamin unik oleh server. Aset baru tersimpan dengan status awal `Tersedia`, dan pendaftaran tercatat otomatis di audit log sebagai aksi **Pendaftaran aset** (`ASSET_CREATE`) bersama pelaku dan waktu.
 
+**Ubah status dan lokasi aset** juga hanya boleh oleh Staf Lapangan dan Supervisor Sarpras. Status aset hanya boleh berubah lewat transisi yang valid menurut state machine (`backend/src/transitions.js`): lima transisi manual — `Tersedia → Perbaikan`, `Tersedia → Rusak`, `Perbaikan → Tersedia`, `Perbaikan → Rusak`, `Rusak → Perbaikan` — sedangkan transisi pinjam/kembali (`Tersedia → Dipinjam`, `Dipinjam → …`) hanya lewat alur peminjaman/pengembalian (US-08–US-10) dan ditolak `409` bila dipicu manual. Lokasi hanya boleh diubah saat status `Tersedia`. Setiap perubahan status tercatat di audit log sebagai aksi **Perubahan status aset** (`ASSET_STATUS_CHANGE`) dan setiap perubahan lokasi sebagai **Perubahan lokasi aset** (`ASSET_LOCATION_CHANGE`), bersama pelaku, waktu, dan nilai sebelum–sesudah; perubahan dan event audit-nya ditulis dalam satu transaksi, jadi kegagalan audit membatalkan perubahan.
+
 Keputusan peminjaman belum berfungsi pada tahap ini (menunggu US-09). Matriks rute lengkap, kode status, dan catatan keamanan ada di [`docs/architecture.md`](docs/architecture.md).
 
 ### Mencoba akses admin
@@ -136,9 +138,18 @@ Audit log tidak dapat diubah atau dihapus dari aplikasi. Reset database developm
 4. Coba simpan dengan satu field wajib kosong. Server menolak dengan pesan yang menyebut field yang kurang, dan tidak ada aset baru yang tersimpan.
 5. Coba buka halaman pendaftaran sebagai `peminjam.dummy` atau `admin.dummy`. Kartu **Pendaftaran aset** tidak tampil di dashboard, dan `POST /api/assets` dijawab `403`.
 
+### Mencoba ubah status dan lokasi aset
+
+1. Masuk sebagai `staff.dummy` atau `supervisor.dummy` (password `CampusAsset!2026`), buka dashboard, lalu tekan **Daftarkan aset** dan daftarkan satu aset (lihat langkah di atas). Di bawah form, blok aset yang baru didaftar menampilkan status `Tersedia` beserta kontrol **Ubah status dan lokasi**.
+2. Pada kontrol status, pilih **Perbaikan** lalu simpan. Halaman menampilkan status baru `Perbaikan` dan tautan ke audit log.
+3. Coba ubah lokasi selagi status `Perbaikan`. Kontrol lokasi tidak tampil — hanya keterangan bahwa aset hanya bisa pindah lokasi saat tersedia.
+4. Ubah status kembali ke **Tersedia**, lalu ubah lokasi ke ruangan lain. Halaman menampilkan lokasi baru.
+5. Masuk sebagai `admin.dummy`, buka halaman admin dan filter audit log memakai **Jenis entitas** `ASSET`. Entri baru berisi aksi **Perubahan status aset** dan **Perubahan lokasi aset** beserta pelaku dan nilai sebelum–sesudah.
+6. Coba ubah status sebagai `peminjam.dummy` atau `admin.dummy`. Server menjawab `403`.
+
 ### Batas tahap saat ini
 
-- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, halaman admin (daftar akun, ubah peran, audit log baca-saja), fondasi audit log, dan **pendaftaran aset** (form + nomor unik + audit `ASSET_CREATE`). Peminjaman, persetujuan, pemeliharaan, dan halaman riwayat aset belum ada; aplikasi ini belum siap produksi.
+- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, halaman admin (daftar akun, ubah peran, audit log baca-saja), fondasi audit log, **pendaftaran aset** (form + nomor unik + audit `ASSET_CREATE`), dan **ubah status/lokasi aset** (state machine + audit `ASSET_STATUS_CHANGE` / `ASSET_LOCATION_CHANGE`). Peminjaman, persetujuan, pemeliharaan, dan halaman riwayat aset belum ada; aplikasi ini belum siap produksi.
 - **Halaman admin belum lengkap.** Tidak ada tambah/hapus akun maupun penonaktifan akun lewat aplikasi. Audit log hanya bisa dibaca, bukan diubah atau dihapus.
 - **Reset menghapus audit.** `pnpm run db:reset` (atau reset di Docker) mengosongkan database development termasuk seluruh audit log. Itu operasi developer, bukan fitur aplikasi.
 - **Peran bukan kepemilikan.** Staf Lapangan dan Supervisor Sarpras belum boleh memutuskan peminjaman apa pun; batas itu baru ditegakkan di US-09.
@@ -148,8 +159,8 @@ Audit log tidak dapat diubah atau dihapus dari aplikasi. Reset database developm
 ## Memverifikasi instalasi
 
 ```bash
-pnpm run test:frontend # 16 test kontrak klien API/auth/admin/aset
-pnpm test            # 98 test backend
+pnpm run test:frontend # 24 test kontrak klien API/auth/admin/aset/status-lokasi
+pnpm test            # 113 test backend
 pnpm run lint
 pnpm build
 docker compose config
@@ -159,12 +170,12 @@ Test memakai database sementara sehingga tidak menyentuh data developer. Untuk s
 
 ## Arsitektur singkat
 
-CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; halaman registrasi aset adalah route Vue `/assets.html` di layout basic yang dibuka lewat kartu Pendaftaran aset di dashboard; URL existing tetap dipertahankan. Perubahan data penting—perubahan peran akun dan pendaftaran aset baru—dicatat ke tabel `audit_events` yang append-only dalam transaksi yang sama dengan perubahannya. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
+CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; halaman registrasi aset adalah route Vue `/assets.html` di layout basic yang dibuka lewat kartu Pendaftaran aset di dashboard; URL existing tetap dipertahankan. Perubahan data penting—perubahan peran akun, pendaftaran aset baru, serta perubahan status dan lokasi aset—dicatat ke tabel `audit_events` yang append-only dalam transaksi yang sama dengan perubahannya. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
 
 ```
 apps/web-ele/           sumber aplikasi Vue, router, views, store, entry HTML
 packages/ internal/     fondasi Vue Vben Admin v5.5.9 (MIT)
-backend/src/            server.js · app.js · config.js · audit.js · auth/ · db/
+backend/src/            server.js · app.js · config.js · audit.js · transitions.js · auth/ · db/
 scripts/build-frontend.js  memisahkan output publik dan private
 frontend/dist/pages/    login · dashboard · aset publik (static root)
 frontend/dist/private/  admin.html (hanya lewat route Super Admin)
