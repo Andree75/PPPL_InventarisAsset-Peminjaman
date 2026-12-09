@@ -6,6 +6,7 @@ import express from 'express';
 import { createAuditLog, nowIso } from './audit.js';
 import { createRoleGuards, denyJson } from './auth/guard.js';
 import { createAuthRouter } from './auth/routes.js';
+import { ASSET_STATUSES, canTransition } from './transitions.js';
 
 const defaultPagesDir = join(dirname(fileURLToPath(import.meta.url)), '../../frontend/dist/pages');
 
@@ -16,6 +17,7 @@ export { notFound };
 const ROLES = ['STAFF_LAPANGAN', 'UNIT_PEMINJAM', 'SUPERVISOR_SARPRAS', 'SUPER_ADMIN'];
 const ENTITY_TYPES = ['ASSET', 'USER'];
 // US-04: only the two operational roles may register assets or read the reference lists (SPEC §3).
+// US-05 reuses the same two roles for status/location changes (SPEC-US-05 §4, DECISION D).
 const ASSET_CREATORS = ['SUPERVISOR_SARPRAS', 'STAFF_LAPANGAN'];
 // Query filters and role bodies are bounded so a crafted request cannot force large work per call.
 const MAX_PARAM_LENGTH = 128;
@@ -443,6 +445,216 @@ export function createAssetRoute(db) {
   };
 }
 
+// PATCH /api/assets/:id/status. Mount behind `requireRole(denyJson, ...ASSET_CREATORS)`; the session checks are
+// repeated here because the contract's order is 401 -> 403 -> 404 -> body checks. Only the five manual
+// transitions of SPEC-US-05 §3 (DECISION B) are allowed; flow-only and forbidden transitions answer 409.
+export function patchAssetStatusRoute(db) {
+  const audit = createAuditLog(db);
+  const statusBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function patchAssetStatus(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (!ASSET_CREATORS.includes(request.user.role)) return denyJson(response, 403, 'FORBIDDEN');
+
+    // The id decides 404 before any body rule. Only existence is established here: the row is re-read after
+    // the body is parsed, because a slow body leaves the whole window below open to other requests (SEC-30).
+    if (!db.prepare('SELECT 1 AS found FROM assets WHERE id = ?').get(request.params.id)) {
+      return notFound(request, response);
+    }
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      // Not parsed at all: wait until the bytes are consumed so nothing is left to send afterwards.
+      return answerAfterBody(request, response, onBody);
+    }
+    // The strict parser throws synchronously for a null/primitive body, so the call itself is guarded.
+    try {
+      statusBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    // A parser that already answered (413 is answered while reading) wins; nothing is left to send.
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      // Called from the parser callback and from 'end', so it must never answer twice.
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const body = request.body;
+      // Exact keys only, and toStatus must be a string; the enum check below answers the same 400.
+      const shapeOk = body !== null && typeof body === 'object' && !Array.isArray(body) &&
+        Object.keys(body).every((field) => field === 'toStatus') &&
+        typeof body.toStatus === 'string';
+      if (!shapeOk || !ASSET_STATUSES.includes(body.toStatus)) return invalid(response);
+
+      // Read the row now, not at lookup time: everything below runs synchronously, so the row, the
+      // transition decision and the audited write cannot be separated by another request (SEC-30).
+      const current = db.prepare('SELECT * FROM assets WHERE id = ?').get(request.params.id);
+      if (!current) return notFound(request, response);
+
+      // The manual endpoint never runs a flow transition, even for a caller with the right role
+      // (SPEC-US-05 §3, DECISION B): a borrowed asset cannot become available without a return record.
+      const decision = canTransition(current.status, body.toStatus);
+      if (!decision.allowed) {
+        return response.status(409).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'TRANSITION_NOT_ALLOWED',
+            message: `Transisi ${current.status} → ${body.toStatus} tidak diizinkan: ${decision.reason}`,
+          },
+        });
+      }
+
+      // One timestamp for the row and its event; the audit insert shares this transaction, so a failure
+      // undoes the status change and answers 500.
+      const changedAt = nowIso();
+      try {
+        audit.withAudit(() => {
+          db.prepare('UPDATE assets SET status = ?, updated_at = ? WHERE id = ?')
+            .run(body.toStatus, changedAt, current.id);
+          audit.append({
+            action: 'ASSET_STATUS_CHANGE',
+            actor: request.user,
+            entityType: 'ASSET',
+            entityId: current.id,
+            changes: { status: { before: current.status, after: body.toStatus } },
+            createdAt: changedAt,
+          });
+        });
+      } catch {
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+
+      response.set('Cache-Control', 'no-store');
+      return response.json({ asset: assetSummary({ ...current, status: body.toStatus, updated_at: changedAt }) });
+    }
+  };
+}
+
+// PATCH /api/assets/:id/location. Mount behind `requireRole(denyJson, ...ASSET_CREATORS)`; the session checks are
+// repeated here because the contract's order is 401 -> 403 -> 404 -> body checks. Only a TERSEDIA asset may
+// move, and the move is always recorded as ASSET_LOCATION_CHANGE (SPEC-US-05 §5, DECISION C).
+export function patchAssetLocationRoute(db) {
+  const audit = createAuditLog(db);
+  const locationBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function patchAssetLocation(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (!ASSET_CREATORS.includes(request.user.role)) return denyJson(response, 403, 'FORBIDDEN');
+
+    // The id decides 404 before any body rule (SEC-30, as in patchRoleRoute).
+    if (!db.prepare('SELECT 1 AS found FROM assets WHERE id = ?').get(request.params.id)) {
+      return notFound(request, response);
+    }
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      // Not parsed at all: wait until the bytes are consumed so nothing is left to send afterwards.
+      return answerAfterBody(request, response, onBody);
+    }
+    // The strict parser throws synchronously for a null/primitive body, so the call itself is guarded.
+    try {
+      locationBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    // A parser that already answered (413 is answered while reading) wins; nothing is left to send.
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      // Called from the parser callback and from 'end', so it must never answer twice.
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const body = request.body;
+      // Exact keys only; a missing or non-string roomId is a shape error.
+      const shapeOk = body !== null && typeof body === 'object' && !Array.isArray(body) &&
+        Object.keys(body).every((field) => field === 'roomId') &&
+        typeof body.roomId === 'string';
+      if (!shapeOk) return invalid(response);
+      const roomId = body.roomId.trim();
+      if (roomId.length > 128) return invalid(response);
+
+      // Read the row now, not at lookup time: everything below runs synchronously, so the row, the room
+      // check and the audited write cannot be separated by another request (SEC-30).
+      const current = db.prepare('SELECT * FROM assets WHERE id = ?').get(request.params.id);
+      if (!current) return notFound(request, response);
+
+      // The room must exist and be active; the name of the missing field is in the message (SPEC §4 pattern).
+      if (!db.prepare('SELECT 1 AS found FROM rooms WHERE id = ? AND is_active = 1').get(roomId)) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: { code: 'VALIDATION_ERROR', message: 'Lokasi tidak ditemukan.' },
+        });
+      }
+
+      // A no-op answers 200 and writes nothing: no event, no updated_at change (patchRole precedent).
+      // It is decided before the 409 so moving an asset to the room it already occupies is never
+      // treated as a move.
+      if (current.room_id === roomId) {
+        response.set('Cache-Control', 'no-store');
+        return response.json({ asset: assetSummary(current) });
+      }
+
+      if (current.status !== 'TERSEDIA') {
+        return response.status(409).set('Cache-Control', 'no-store').json({
+          error: { code: 'TRANSITION_NOT_ALLOWED', message: 'Aset hanya bisa pindah lokasi saat tersedia.' },
+        });
+      }
+
+      // One timestamp for the row and its event; the audit insert shares this transaction, so a failure
+      // undoes the location change and answers 500.
+      const changedAt = nowIso();
+      try {
+        audit.withAudit(() => {
+          db.prepare('UPDATE assets SET room_id = ?, updated_at = ? WHERE id = ?')
+            .run(roomId, changedAt, current.id);
+          audit.append({
+            action: 'ASSET_LOCATION_CHANGE',
+            actor: request.user,
+            entityType: 'ASSET',
+            entityId: current.id,
+            changes: { roomId: { before: current.room_id, after: roomId } },
+            createdAt: changedAt,
+          });
+        });
+      } catch {
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+
+      response.set('Cache-Control', 'no-store');
+      return response.json({ asset: assetSummary({ ...current, room_id: roomId, updated_at: changedAt }) });
+    }
+  };
+}
+
 // Body errors from the bounded JSON parser: oversize 413, malformed 400. Answers before the generic 500 so a bad
 // body is never reported as a server fault. A function, not an arrow: Express only treats 4-argument ones as
 // error handlers.
@@ -510,6 +722,11 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
   app.get('/api/reference/units', requireRole(denyJson, ...ASSET_CREATORS), referenceRoute(db, 'units'));
   app.get('/api/reference/rooms', requireRole(denyJson, ...ASSET_CREATORS), referenceRoute(db, 'rooms'));
   app.get('/api/reference/users', requireRole(denyJson, ...ASSET_CREATORS), referenceRoute(db, 'users'));
+
+  // US-05. PATCH changes an asset's status or location; only PATCH is mounted on these paths, so every
+  // other method falls through to the standard 404.
+  app.patch('/api/assets/:id/status', requireRole(denyJson, ...ASSET_CREATORS), patchAssetStatusRoute(db));
+  app.patch('/api/assets/:id/location', requireRole(denyJson, ...ASSET_CREATORS), patchAssetLocationRoute(db));
 
   // Decision 404 keeps the standard status/body but must not be cached (SPEC §3).
   app.post(
