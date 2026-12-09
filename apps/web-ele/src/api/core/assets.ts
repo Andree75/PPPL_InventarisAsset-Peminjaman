@@ -46,6 +46,35 @@ export interface CreateAssetData {
 
 const ASSET_STATUSES: AssetStatus[] = ['TERSEDIA', 'DIPINJAM', 'PERBAIKAN', 'RUSAK'];
 
+export const statusNames: Record<AssetStatus, string> = {
+  TERSEDIA: 'Tersedia',
+  DIPINJAM: 'Dipinjam',
+  PERBAIKAN: 'Perbaikan',
+  RUSAK: 'Rusak',
+};
+
+// Cermin tabel transisi manual SPEC-US-05 §3 / DECISION B (lima transisi:
+// TERSEDIA → PERBAIKAN, TERSEDIA → RUSAK, PERBAIKAN → TERSEDIA,
+// PERBAIKAN → RUSAK, RUSAK → PERBAIKAN). Satu sumber kebenaran tetap
+// backend/src/transitions.js — tabel ini hanya menentukan opsi yang
+// DITAMPILKAN; server tetap menegakkan (transisi di luar daftar dijawab
+// 409 dan pesannya ditampilkan). Test kontrak klien memetakan kelima
+// transisi ini, jadi penyimpangan dari SPEC ketahuan sebelum merge.
+const MANUAL_TRANSITIONS: Record<AssetStatus, AssetStatus[]> = {
+  TERSEDIA: ['PERBAIKAN', 'RUSAK'],
+  DIPINJAM: [],
+  PERBAIKAN: ['TERSEDIA', 'RUSAK'],
+  RUSAK: ['PERBAIKAN'],
+};
+
+export function manualTransitions(from: AssetStatus): AssetStatus[] {
+  return [...(MANUAL_TRANSITIONS[from] ?? [])];
+}
+
+export function canChangeLocation(status: AssetStatus): boolean {
+  return status === 'TERSEDIA';
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -96,6 +125,20 @@ export function createAsset(data: CreateAssetData) {
   return apiRequest<{ asset: AssetSummary }>('/assets', {
     method: 'POST',
     body: JSON.stringify(data),
+  });
+}
+
+export function updateAssetStatus(id: string, toStatus: AssetStatus) {
+  return apiRequest<{ asset: AssetSummary }>(`/assets/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ toStatus }),
+  });
+}
+
+export function updateAssetLocation(id: string, roomId: string) {
+  return apiRequest<{ asset: AssetSummary }>(`/assets/${encodeURIComponent(id)}/location`, {
+    method: 'PATCH',
+    body: JSON.stringify({ roomId }),
   });
 }
 

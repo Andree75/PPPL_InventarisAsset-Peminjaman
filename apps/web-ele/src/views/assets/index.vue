@@ -15,14 +15,20 @@ import {
 
 import { ApiError } from '#/api/core/auth';
 import {
+  canChangeLocation,
   createAsset,
   listReferenceRooms,
   listReferenceUnits,
   listReferenceUsers,
+  manualTransitions,
+  statusNames,
+  updateAssetLocation,
+  updateAssetStatus,
   validAsset,
   validReferenceRoom,
   validReferenceUnit,
   validReferenceUser,
+  type AssetStatus,
   type AssetSummary,
   type ReferenceRoom,
   type ReferenceUnit,
@@ -49,9 +55,17 @@ const submitErrorMessage = ref<{ $el?: unknown }>();
 const submitStatus = ref('');
 const createdAsset = ref<null | AssetSummary>(null);
 const successHeading = ref<HTMLHeadingElement>();
+const targetStatus = ref<'' | AssetStatus>('');
+const newRoomId = ref('');
+const statusSaving = ref(false);
+const locationSaving = ref(false);
+const mutationError = ref('');
+const mutationErrorMessage = ref<{ $el?: unknown }>();
+const mutationStatus = ref('');
+const mutationStatusMessage = ref<HTMLParagraphElement>();
 
 // Elemen Element Plus membungkus tombol/alert, jadi fokus diambil dari $el komponen.
-function focus(target?: HTMLHeadingElement | { $el?: unknown }) {
+function focus(target?: HTMLHeadingElement | HTMLParagraphElement | { $el?: unknown }) {
   const element = target && '$el' in target ? target.$el : target;
   if (element instanceof HTMLElement) element.focus();
 }
@@ -130,6 +144,7 @@ async function submitAsset() {
     });
     if (!validAsset(body.asset)) throw new Error('Invalid created asset');
     createdAsset.value = body.asset;
+    newRoomId.value = body.asset.roomId;
     submitStatus.value = `Aset ${body.asset.assetNumber} berhasil didaftarkan.`;
     await nextTick();
     focus(successHeading.value);
@@ -145,6 +160,80 @@ async function submitAsset() {
   }
 }
 
+function roomLabel(roomId: string): string {
+  const room = rooms.value.find((item) => item.id === roomId);
+  return room ? `${room.code} — ${room.name}` : roomId;
+}
+
+const manualTransitionOptions = computed(() =>
+  createdAsset.value ? manualTransitions(createdAsset.value.status) : [],
+);
+
+const canChangeStatus = computed(() =>
+  manualTransitionOptions.value.length > 0
+  && targetStatus.value !== ''
+  && !statusSaving.value,
+);
+
+const canSubmitLocation = computed(() =>
+  createdAsset.value !== null
+  && canChangeLocation(createdAsset.value.status)
+  && newRoomId.value.length > 0
+  && !locationSaving.value,
+);
+
+async function submitStatusChange() {
+  const toStatus = targetStatus.value;
+  if (!createdAsset.value || toStatus === '' || statusSaving.value) return;
+  statusSaving.value = true;
+  mutationError.value = '';
+  mutationStatus.value = '';
+  try {
+    const body = await updateAssetStatus(createdAsset.value.id, toStatus);
+    if (!validAsset(body.asset)) throw new Error('Invalid updated asset');
+    createdAsset.value = body.asset;
+    targetStatus.value = '';
+    mutationStatus.value = `Status aset berubah menjadi ${statusNames[body.asset.status]}.`;
+    await nextTick();
+    focus(mutationStatusMessage.value);
+  } catch (cause) {
+    if (redirectOn401(cause)) return;
+    mutationError.value = cause instanceof ApiError
+      ? cause.message
+      : 'Status aset tidak dapat diubah. Silakan coba lagi.';
+    await nextTick();
+    focus(mutationErrorMessage.value);
+  } finally {
+    statusSaving.value = false;
+  }
+}
+
+async function submitLocationChange() {
+  const roomId = newRoomId.value;
+  if (!createdAsset.value || roomId === '' || locationSaving.value) return;
+  locationSaving.value = true;
+  mutationError.value = '';
+  mutationStatus.value = '';
+  try {
+    const body = await updateAssetLocation(createdAsset.value.id, roomId);
+    if (!validAsset(body.asset)) throw new Error('Invalid updated asset');
+    createdAsset.value = body.asset;
+    newRoomId.value = body.asset.roomId;
+    mutationStatus.value = `Lokasi aset berubah menjadi ${roomLabel(body.asset.roomId)}.`;
+    await nextTick();
+    focus(mutationStatusMessage.value);
+  } catch (cause) {
+    if (redirectOn401(cause)) return;
+    mutationError.value = cause instanceof ApiError
+      ? cause.message
+      : 'Lokasi aset tidak dapat diubah. Silakan coba lagi.';
+    await nextTick();
+    focus(mutationErrorMessage.value);
+  } finally {
+    locationSaving.value = false;
+  }
+}
+
 async function registerAnother() {
   name.value = '';
   category.value = '';
@@ -154,6 +243,10 @@ async function registerAnother() {
   createdAsset.value = null;
   submitStatus.value = '';
   submitError.value = '';
+  targetStatus.value = '';
+  newRoomId.value = '';
+  mutationError.value = '';
+  mutationStatus.value = '';
   await nextTick();
   focus(formHeading.value);
 }
@@ -190,9 +283,38 @@ onMounted(() => {
             <div><dt>Nomor aset</dt><dd>{{ createdAsset.assetNumber }}</dd></div>
             <div><dt>Nama aset</dt><dd>{{ createdAsset.name }}</dd></div>
             <div><dt>Kategori</dt><dd>{{ createdAsset.category }}</dd></div>
-            <div><dt>Status</dt><dd>Tersedia</dd></div>
+            <div><dt>Status</dt><dd>{{ statusNames[createdAsset.status] }}</dd></div>
+            <div><dt>Lokasi</dt><dd>{{ roomLabel(createdAsset.roomId) }}</dd></div>
           </dl>
-          <ElButton type="primary" @click="registerAnother">Daftarkan aset lain</ElButton>
+          <section aria-labelledby="manage-asset-heading" class="mt-6">
+            <h3 id="manage-asset-heading" class="text-lg font-semibold">Ubah status dan lokasi</h3>
+            <p id="mutation-status" ref="mutationStatusMessage" tabindex="-1" class="text-sm text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">{{ mutationStatus }}</p>
+            <p v-if="mutationStatus"><a href="/admin.html">Lihat audit log</a></p>
+            <ElAlert v-show="mutationError" id="mutation-error" ref="mutationErrorMessage" type="error" :closable="false" show-icon tabindex="-1" class="mb-3">{{ mutationError }}</ElAlert>
+            <ElForm label-position="top" @submit.prevent="submitStatusChange">
+              <ElFormItem label="Status baru">
+                <ElSelect id="asset-new-status" v-model="targetStatus" :disabled="statusSaving" placeholder="Pilih status baru" class="w-full">
+                  <ElOption v-for="to in manualTransitionOptions" :key="to" :label="statusNames[to]" :value="to" />
+                </ElSelect>
+              </ElFormItem>
+              <p v-if="manualTransitionOptions.length === 0" class="text-sm text-muted-foreground">Tidak ada transisi manual dari status ini. Status hanya bisa berubah lewat alur peminjaman atau pengembalian.</p>
+              <ElFormItem class="mb-0">
+                <ElButton id="submit-status-change" native-type="submit" type="primary" :disabled="!canChangeStatus">{{ statusSaving ? 'Menyimpan…' : 'Ubah status' }}</ElButton>
+              </ElFormItem>
+            </ElForm>
+            <ElForm v-if="canChangeLocation(createdAsset.status)" label-position="top" class="mt-4" @submit.prevent="submitLocationChange">
+              <ElFormItem label="Lokasi baru">
+                <ElSelect id="asset-new-room" v-model="newRoomId" :disabled="locationSaving" placeholder="Pilih ruangan" class="w-full">
+                  <ElOption v-for="room in rooms" :key="room.id" :label="`${room.code} — ${room.name}`" :value="room.id" />
+                </ElSelect>
+              </ElFormItem>
+              <ElFormItem class="mb-0">
+                <ElButton id="submit-location-change" native-type="submit" type="primary" :disabled="!canSubmitLocation">{{ locationSaving ? 'Menyimpan…' : 'Pindah lokasi' }}</ElButton>
+              </ElFormItem>
+            </ElForm>
+            <p v-else class="mt-4 text-sm text-muted-foreground">Aset hanya bisa pindah lokasi saat tersedia.</p>
+          </section>
+          <ElButton type="primary" class="mt-4" @click="registerAnother">Daftarkan aset lain</ElButton>
         </div>
         <ElForm v-else label-position="top" @submit.prevent="submitAsset">
           <p id="asset-submit-status" class="mt-0 mb-3 text-sm text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">{{ submitStatus }}</p>
@@ -230,3 +352,4 @@ onMounted(() => {
     </ElCard>
   </div>
 </template>
+
