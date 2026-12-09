@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.5.0
-  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, dan pendaftaran aset US-04; sesi disimpan in-memory untuk development satu proses.
+  version: 0.6.0
+  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, dan state machine dan mutasi status/lokasi aset US-05; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
@@ -202,6 +202,106 @@ paths:
         "400": { $ref: '#/components/responses/ValidationError' }
         "401": { $ref: '#/components/responses/AuthenticationRequired' }
         "403": { $ref: '#/components/responses/Forbidden' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+  /api/assets/{id}/status:
+    patch:
+      summary: Ubah status aset lewat transisi manual yang valid (US-05)
+      description: >-
+        Hanya lima transisi manual SPEC-US-05 §3: TERSEDIA → PERBAIKAN,
+        TERSEDIA → RUSAK, PERBAIKAN → TERSEDIA, PERBAIKAN → RUSAK,
+        RUSAK → PERBAIKAN. Transisi alur (TERSEDIA → DIPINJAM,
+        DIPINJAM → *) dan transisi terlarang ditolak 409 tanpa perubahan.
+        Transaksi atomik: UPDATE assets.status + INSERT audit_events
+        ASSET_STATUS_CHANGE. Kegagalan audit membatalkan perubahan.
+        Urutan pemeriksaan 401 → 403 → 404 → validasi body → transisi valid.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [toStatus]
+              properties:
+                toStatus:
+                  type: string
+                  enum: [TERSEDIA, DIPINJAM, PERBAIKAN, RUSAK]
+      responses:
+        "200":
+          description: Status berubah dan event ASSET_STATUS_CHANGE tercatat
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset]
+                properties:
+                  asset: { $ref: '#/components/schemas/AssetSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404":
+          description: Aset tidak ditemukan; body standar text/plain Not found
+          content:
+            text/plain:
+              schema: { type: string, example: Not found }
+        "409": { $ref: '#/components/responses/TransitionNotAllowed' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+  /api/assets/{id}/location:
+    patch:
+      summary: Ubah lokasi aset tersedia dan catat mutasinya (US-05)
+      description: >-
+        Hanya aset TERSEDIA yang bisa pindah lokasi; status lain ditolak 409.
+        Lokasi harus ada dan aktif (400 bila tidak). Transaksi atomik:
+        UPDATE assets.room_id + INSERT audit_events ASSET_LOCATION_CHANGE.
+        Pindah ke ruangan yang sama menjawab 200 tanpa event (no-op).
+        Urutan pemeriksaan 401 → 403 → 404 → validasi body → status tersedia.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [roomId]
+              properties:
+                roomId: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200":
+          description: Lokasi berubah dan event ASSET_LOCATION_CHANGE tercatat (atau no-op bila ruangan sama)
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset]
+                properties:
+                  asset: { $ref: '#/components/schemas/AssetSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404":
+          description: Aset tidak ditemukan; body standar text/plain Not found
+          content:
+            text/plain:
+              schema: { type: string, example: Not found }
+        "409": { $ref: '#/components/responses/TransitionNotAllowed' }
         "413": { $ref: '#/components/responses/BodyTooLarge' }
         "415": { $ref: '#/components/responses/UnsupportedMediaType' }
   /api/reference/units:
@@ -412,7 +512,7 @@ components:
       required: [id, action, actor, entityType, entityId, changes, createdAt]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, USER_ROLE_UPDATE] }
+        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, ASSET_STATUS_CHANGE, ASSET_LOCATION_CHANGE, USER_ROLE_UPDATE] }
         actor:
           type: object
           additionalProperties: false
@@ -522,3 +622,9 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { code: LAST_SUPER_ADMIN, message: Minimal satu Super Admin harus tersisa. } }
+    TransitionNotAllowed:
+      description: Transisi status/lokasi tidak diizinkan oleh state machine; tanpa perubahan
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: TRANSITION_NOT_ALLOWED, message: 'Transisi DIPINJAM → TERSEDIA tidak diizinkan: Aset yang sedang dipinjam hanya bisa kembali tersedia lewat pencatatan pengembalian.' } }
