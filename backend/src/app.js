@@ -15,7 +15,7 @@ const notFound = (request, response) => response.status(404).type('text/plain').
 export { notFound };
 
 const ROLES = ['STAFF_LAPANGAN', 'UNIT_PEMINJAM', 'SUPERVISOR_SARPRAS', 'SUPER_ADMIN'];
-const ENTITY_TYPES = ['ASSET', 'USER'];
+const ENTITY_TYPES = ['ASSET', 'USER', 'ROOM'];
 // US-04: only the two operational roles may register assets or read the reference lists (SPEC §3).
 // US-05 reuses the same two roles for status/location changes (SPEC-US-05 §4, DECISION D).
 const ASSET_CREATORS = ['SUPERVISOR_SARPRAS', 'STAFF_LAPANGAN'];
