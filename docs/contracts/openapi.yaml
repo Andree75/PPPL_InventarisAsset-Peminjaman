@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.6.0
+  version: 0.7.0
   description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, dan state machine dan mutasi status/lokasi aset US-05; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
@@ -304,6 +304,156 @@ paths:
         "409": { $ref: '#/components/responses/TransitionNotAllowed' }
         "413": { $ref: '#/components/responses/BodyTooLarge' }
         "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+  /api/rooms:
+    post:
+      summary: Tambah ruangan master baru (US-06)
+      description: >-
+        Id (room-<slug-nama>) dan kode (R-NN) dibuat server; berikutnya R-04
+        setelah seed R-01..R-03. Transaksi atomik: INSERT rooms + INSERT
+        audit_events ROOM_CREATE. Kegagalan audit membatalkan penyimpanan.
+        Urutan pemeriksaan 401 → 403 → validasi body.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, location, capacity, responsibleUserId]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 128 }
+                location: { type: string, minLength: 1, maxLength: 128 }
+                capacity: { type: integer, minimum: 1 }
+                responsibleUserId: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "201":
+          description: Ruangan tersimpan dengan id dan kode server-generated dan event audit tercatat
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [room]
+                properties:
+                  room: { $ref: '#/components/schemas/RoomSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+    get:
+      summary: Daftar dan cari ruangan master (US-06)
+      description: >-
+        Semua peran login boleh membaca. Query ?q= substring case-insensitive
+        pada name, location, code; ?isActive=1|0|all (default 1, hanya aktif).
+        Terurut berdasarkan code; tanpa paginasi.
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 128 }
+        - name: isActive
+          in: query
+          required: false
+          schema: { type: string, enum: ['1', '0', all] }
+      responses:
+        "200":
+          description: Daftar ruangan terurut berdasarkan kode
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rooms]
+                properties:
+                  rooms:
+                    type: array
+                    items: { $ref: '#/components/schemas/RoomSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+  /api/rooms/{id}:
+    get:
+      summary: Ambil satu ruangan master (US-06)
+      description: Semua peran login boleh membaca.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Ruangan ditemukan
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [room]
+                properties:
+                  room: { $ref: '#/components/schemas/RoomSummary' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "404":
+          description: Ruangan tidak ditemukan; body standar text/plain Not found
+          content:
+            text/plain:
+              schema: { type: string, example: Not found }
+    patch:
+      summary: Ubah, nonaktifkan, atau aktifkan kembali ruangan (US-06)
+      description: >-
+        Sebagian field boleh diubah (name, location, capacity,
+        responsibleUserId, isActive), minimal satu. Perubahan isActive
+        dicatat sebagai ROOM_DEACTIVATE / ROOM_REACTIVATE dan tidak boleh
+        digabung dengan perubahan field lain (400). Permintaan yang tidak
+        mengubah apa pun menjawab 200 tanpa event (no-op). Transaksi atomik:
+        UPDATE rooms + INSERT audit_events. Kegagalan audit membatalkan
+        perubahan. Urutan pemeriksaan 401 → 403 → 404 → validasi body.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 128 }
+                location: { type: string, minLength: 1, maxLength: 128 }
+                capacity: { type: integer, minimum: 1 }
+                responsibleUserId: { type: string, minLength: 1, maxLength: 128 }
+                isActive: { type: boolean }
+      responses:
+        "200":
+          description: Ruangan berubah dan event ROOM_UPDATE / ROOM_DEACTIVATE / ROOM_REACTIVATE tercatat (atau no-op bila tidak ada perubahan)
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [room]
+                properties:
+                  room: { $ref: '#/components/schemas/RoomSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404":
+          description: Ruangan tidak ditemukan; body standar text/plain Not found
+          content:
+            text/plain:
+              schema: { type: string, example: Not found }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
   /api/reference/units:
     get:
       summary: Daftar unit untuk dropdown form pendaftaran aset (US-04)
@@ -477,6 +627,18 @@ components:
         status: { type: string, enum: [TERSEDIA, DIPINJAM, PERBAIKAN, RUSAK] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    RoomSummary:
+      type: object
+      additionalProperties: false
+      required: [id, code, name, location, capacity, responsibleUserId, isActive]
+      properties:
+        id: { type: string }
+        code: { type: string, pattern: '^R-[0-9]+$' }
+        name: { type: string }
+        location: { type: string }
+        capacity: { type: integer, minimum: 1 }
+        responsibleUserId: { type: string }
+        isActive: { type: boolean }
     ReferenceUnit:
       type: object
       additionalProperties: false
@@ -512,7 +674,7 @@ components:
       required: [id, action, actor, entityType, entityId, changes, createdAt]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, ASSET_STATUS_CHANGE, ASSET_LOCATION_CHANGE, USER_ROLE_UPDATE] }
+        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, ASSET_STATUS_CHANGE, ASSET_LOCATION_CHANGE, USER_ROLE_UPDATE, ROOM_CREATE, ROOM_UPDATE, ROOM_DEACTIVATE, ROOM_REACTIVATE] }
         actor:
           type: object
           additionalProperties: false
@@ -522,7 +684,7 @@ components:
             role:
               type: string
               enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
-        entityType: { type: string, enum: [ASSET, USER] }
+        entityType: { type: string, enum: [ASSET, USER, ROOM] }
         entityId: { type: string }
         changes:
           type: object
@@ -531,8 +693,8 @@ components:
             type: object
             required: [before, after]
             properties:
-              before: { type: [string, 'null'] }
-              after: { type: [string, 'null'] }
+              before: { type: [string, integer, boolean, 'null'] }
+              after: { type: [string, integer, boolean, 'null'] }
         createdAt: { type: string, format: date-time }
     LoginResponse:
       type: object

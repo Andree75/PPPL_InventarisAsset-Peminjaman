@@ -15,7 +15,7 @@ const notFound = (request, response) => response.status(404).type('text/plain').
 export { notFound };
 
 const ROLES = ['STAFF_LAPANGAN', 'UNIT_PEMINJAM', 'SUPERVISOR_SARPRAS', 'SUPER_ADMIN'];
-const ENTITY_TYPES = ['ASSET', 'USER'];
+const ENTITY_TYPES = ['ASSET', 'USER', 'ROOM'];
 // US-04: only the two operational roles may register assets or read the reference lists (SPEC §3).
 // US-05 reuses the same two roles for status/location changes (SPEC-US-05 §4, DECISION D).
 const ASSET_CREATORS = ['SUPERVISOR_SARPRAS', 'STAFF_LAPANGAN'];
@@ -655,6 +655,396 @@ export function patchAssetLocationRoute(db) {
   };
 }
 
+// US-06 field labels for the missing-field message, in contract order (SPEC §4).
+const ROOM_FIELDS = ['name', 'location', 'capacity', 'responsibleUserId'];
+const ROOM_FIELD_LABELS = {
+  name: 'Nama ruangan',
+  location: 'Lokasi',
+  capacity: 'Kapasitas',
+  responsibleUserId: 'Penanggung jawab',
+};
+const ROOM_PATCH_FIELDS = [...ROOM_FIELDS, 'isActive'];
+
+// Public room summary (OpenAPI RoomSummary, SPEC §4): only the master fields, no timestamps.
+const roomSummary = (row) => ({
+  id: row.id,
+  code: row.code,
+  name: row.name,
+  location: row.location,
+  capacity: row.capacity,
+  responsibleUserId: row.responsible_user_id,
+  isActive: row.is_active === 1,
+});
+
+// Next room code: largest numeric suffix among R-NN codes, +1. Seed rows are R-01..R-03, so the first
+// created room is R-04 (SPEC §3, DECISION A).
+const ROOM_CODE_PATTERN = /^R-(\d+)$/;
+function nextRoomCode(db) {
+  let max = 0;
+  for (const { code } of db.prepare('SELECT code FROM rooms').all()) {
+    const match = ROOM_CODE_PATTERN.exec(code);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return `R-${String(max + 1).padStart(2, '0')}`;
+}
+
+// Room id from the name: lowercase, runs of non-alphanumerics become one dash, edge dashes stripped
+// (SPEC §3, DECISION A — seed ids room-lab-1, room-lab-2, room-aula).
+const slugifyRoomName = (name) =>
+  name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'ruangan';
+
+// Escape for a LIKE pattern: a search term must match literally, never as a wildcard (SPEC §4).
+const escapeLike = (value) => value.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+
+// POST /api/rooms. Mount behind `requireRole(denyJson, ...ASSET_CREATORS)`; the session checks are
+// repeated here because the contract's order is 401 -> 403 -> body checks. The id (room-<slug>) and
+// code (R-NN) are server-generated; a UNIQUE collision re-derives once in a fresh transaction
+// (SPEC §3, DECISION A — same defense-in-depth as the AST-NNN retry, SEC-40).
+export function createRoomRoute(db) {
+  const audit = createAuditLog(db);
+  const roomBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function createRoom(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (!ASSET_CREATORS.includes(request.user.role)) return denyJson(response, 403, 'FORBIDDEN');
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      // Not parsed at all: wait until the bytes are consumed so nothing is left to send afterwards.
+      return answerAfterBody(request, response, onBody);
+    }
+    // The strict parser throws synchronously for a null/primitive body, so the call itself is guarded.
+    try {
+      roomBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    // A parser that already answered (413 is answered while reading) wins; nothing is left to send.
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      // Called from the parser callback and from 'end', so it must never answer twice.
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const body = request.body;
+      // Exact keys only; capacity is the one numeric field, the rest are strings (SPEC §4).
+      const shapeOk = body !== null && typeof body === 'object' && !Array.isArray(body) &&
+        Object.keys(body).every((field) => ROOM_FIELDS.includes(field)) &&
+        Object.values(body).every((value) => typeof value === 'string' || typeof value === 'number');
+      if (!shapeOk) return invalid(response);
+
+      const text = (value) => (typeof value === 'string' ? value.trim() : '');
+      const values = {
+        name: text(body.name),
+        location: text(body.location),
+        capacity: body.capacity,
+        responsibleUserId: text(body.responsibleUserId),
+      };
+      // Every required field is named at once, in contract order (SPEC §4).
+      const missing = ROOM_FIELDS.filter((field) =>
+        field === 'capacity' ? values.capacity === undefined : values[field] === '');
+      if (missing.length > 0) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Field wajib belum diisi: ${missing.map((field) => ROOM_FIELD_LABELS[field]).join(', ')}.`,
+          },
+        });
+      }
+      if (values.name.length > 128 || values.location.length > 128 ||
+        values.responsibleUserId.length > 128 ||
+        !Number.isInteger(values.capacity) || values.capacity < 1) {
+        return invalid(response);
+      }
+
+      // The responsible user is re-read now, inside the same synchronous block as the write below, so no
+      // other request can separate the check from the insert (SEC-30).
+      if (!db.prepare('SELECT 1 AS found FROM users WHERE id = ? AND is_active = 1').get(values.responsibleUserId)) {
+        return missingReference('Penanggung jawab tidak ditemukan atau tidak aktif.');
+      }
+
+      // One timestamp for the row and its event; derivation, insert and audit share one transaction, so a
+      // failure undoes the room and answers 500. An id/code collision re-derives once in a fresh transaction.
+      const created = createRoomOnce(values);
+      if (!created) {
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+      response.set('Cache-Control', 'no-store');
+      return response.status(201).json({ room: created });
+    }
+
+    function missingReference(message) {
+      return response.status(400).set('Cache-Control', 'no-store')
+        .json({ error: { code: 'VALIDATION_ERROR', message } });
+    }
+
+    // Derives the id and code, inserts the room and appends the ROOM_CREATE event in one synchronous
+    // transaction. Returns the public summary, or null when the audit failed (rolled back) or the id/code
+    // collided twice.
+    function createRoomOnce(values) {
+      let suffix = 0;
+      const attempt = () => {
+        const createdAt = nowIso();
+        const slug = slugifyRoomName(values.name);
+        const roomId = suffix === 0 ? `room-${slug}` : `room-${slug}-${suffix + 1}`;
+        return audit.withAudit(() => {
+          const code = nextRoomCode(db);
+          db.prepare(
+            `INSERT INTO rooms
+              (id, code, name, location, capacity, responsible_user_id, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          ).run(roomId, code, values.name, values.location, values.capacity, values.responsibleUserId, createdAt, createdAt);
+          audit.append({
+            action: 'ROOM_CREATE',
+            actor: request.user,
+            entityType: 'ROOM',
+            entityId: roomId,
+            changes: {
+              code: { before: null, after: code },
+              name: { before: null, after: values.name },
+              location: { before: null, after: values.location },
+              capacity: { before: null, after: values.capacity },
+              responsibleUserId: { before: null, after: values.responsibleUserId },
+              isActive: { before: null, after: true },
+            },
+            createdAt,
+          });
+          return roomSummary(db.prepare('SELECT * FROM rooms WHERE id = ?').get(roomId));
+        });
+      };
+      try {
+        return attempt();
+      } catch (error) {
+        // Only an id/code collision is retried: an audit failure must stay a 500, never a second attempt.
+        if (error?.message?.includes('UNIQUE constraint failed: rooms.')) {
+          suffix += 1;
+          try {
+            return attempt();
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      }
+    }
+  };
+}
+
+// PATCH /api/rooms/:id. Mount behind `requireRole(denyJson, ...ASSET_CREATORS)`; the session checks are
+// repeated here because the contract's order is 401 -> 403 -> 404 -> body checks. A partial update: any
+// subset of the five fields, at least one. An isActive change is its own event (ROOM_DEACTIVATE /
+// ROOM_REACTIVATE) and cannot ride along with other changes (SPEC §4, DECISION B/E).
+export function patchRoomRoute(db) {
+  const audit = createAuditLog(db);
+  const roomBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function patchRoom(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (!ASSET_CREATORS.includes(request.user.role)) return denyJson(response, 403, 'FORBIDDEN');
+
+    // The id decides 404 before any body rule (SEC-30, as in patchRoleRoute).
+    if (!db.prepare('SELECT 1 AS found FROM rooms WHERE id = ?').get(request.params.id)) {
+      return notFound(request, response);
+    }
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      // Not parsed at all: wait until the bytes are consumed so nothing is left to send afterwards.
+      return answerAfterBody(request, response, onBody);
+    }
+    // The strict parser throws synchronously for a null/primitive body, so the call itself is guarded.
+    try {
+      roomBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    // A parser that already answered (413 is answered while reading) wins; nothing is left to send.
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      // Called from the parser callback and from 'end', so it must never answer twice.
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const body = request.body;
+      // A subset of the five fields, at least one; strings, one integer, one boolean (SPEC §4).
+      const shapeOk = body !== null && typeof body === 'object' && !Array.isArray(body) &&
+        Object.keys(body).length > 0 &&
+        Object.keys(body).every((field) => ROOM_PATCH_FIELDS.includes(field)) &&
+        Object.values(body).every((value) =>
+          typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean');
+      if (!shapeOk) return invalid(response);
+      // A wrong type for a present field is a shape error, not a missing field.
+      if ((body.name !== undefined && typeof body.name !== 'string') ||
+        (body.location !== undefined && typeof body.location !== 'string') ||
+        (body.responsibleUserId !== undefined && typeof body.responsibleUserId !== 'string') ||
+        (body.capacity !== undefined && typeof body.capacity !== 'number') ||
+        (body.isActive !== undefined && typeof body.isActive !== 'boolean')) {
+        return invalid(response);
+      }
+
+      const text = (value) => (typeof value === 'string' ? value.trim() : '');
+      const provided = {};
+      if (body.name !== undefined) provided.name = text(body.name);
+      if (body.location !== undefined) provided.location = text(body.location);
+      if (body.capacity !== undefined) provided.capacity = body.capacity;
+      if (body.responsibleUserId !== undefined) provided.responsibleUserId = text(body.responsibleUserId);
+      if (body.isActive !== undefined) provided.isActive = body.isActive;
+      if ((provided.name !== undefined && (provided.name === '' || provided.name.length > 128)) ||
+        (provided.location !== undefined && (provided.location === '' || provided.location.length > 128)) ||
+        (provided.responsibleUserId !== undefined &&
+          (provided.responsibleUserId === '' || provided.responsibleUserId.length > 128)) ||
+        (provided.capacity !== undefined && (!Number.isInteger(provided.capacity) || provided.capacity < 1))) {
+        return invalid(response);
+      }
+
+      // Read the row now, not at lookup time: everything below runs synchronously, so the row, the
+      // change decision and the audited write cannot be separated by another request (SEC-30).
+      const current = db.prepare('SELECT * FROM rooms WHERE id = ?').get(request.params.id);
+      if (!current) return notFound(request, response);
+
+      // Only fields that actually differ are changes; a request that changes nothing is a no-op
+      // (patchRole precedent): 200, no event, no updated_at change.
+      const changes = {};
+      if (provided.name !== undefined && provided.name !== current.name) {
+        changes.name = { before: current.name, after: provided.name };
+      }
+      if (provided.location !== undefined && provided.location !== current.location) {
+        changes.location = { before: current.location, after: provided.location };
+      }
+      if (provided.capacity !== undefined && provided.capacity !== current.capacity) {
+        changes.capacity = { before: current.capacity, after: provided.capacity };
+      }
+      if (provided.responsibleUserId !== undefined && provided.responsibleUserId !== current.responsible_user_id) {
+        changes.responsibleUserId = { before: current.responsible_user_id, after: provided.responsibleUserId };
+      }
+      const isActiveChanged = provided.isActive !== undefined && provided.isActive !== (current.is_active === 1);
+      if (isActiveChanged) changes.isActive = { before: current.is_active === 1, after: provided.isActive };
+      if (Object.keys(changes).length === 0) {
+        response.set('Cache-Control', 'no-store');
+        return response.json({ room: roomSummary(current) });
+      }
+      // One event = one kind of change (SPEC §4): an isActive change cannot ride along with other changes.
+      if (isActiveChanged && Object.keys(changes).length > 1) return invalid(response);
+
+      if (changes.responsibleUserId !== undefined &&
+        !db.prepare('SELECT 1 AS found FROM users WHERE id = ? AND is_active = 1').get(provided.responsibleUserId)) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: { code: 'VALIDATION_ERROR', message: 'Penanggung jawab tidak ditemukan atau tidak aktif.' },
+        });
+      }
+
+      const action = isActiveChanged
+        ? (provided.isActive ? 'ROOM_REACTIVATE' : 'ROOM_DEACTIVATE')
+        : 'ROOM_UPDATE';
+
+      // One timestamp for the row and its event; the audit insert shares this transaction, so a failure
+      // undoes the change and answers 500.
+      const changedAt = nowIso();
+      try {
+        audit.withAudit(() => {
+          const sets = [];
+          const params = [];
+          if (changes.name !== undefined) { sets.push('name = ?'); params.push(provided.name); }
+          if (changes.location !== undefined) { sets.push('location = ?'); params.push(provided.location); }
+          if (changes.capacity !== undefined) { sets.push('capacity = ?'); params.push(provided.capacity); }
+          if (changes.responsibleUserId !== undefined) {
+            sets.push('responsible_user_id = ?');
+            params.push(provided.responsibleUserId);
+          }
+          if (isActiveChanged) { sets.push('is_active = ?'); params.push(provided.isActive ? 1 : 0); }
+          sets.push('updated_at = ?');
+          params.push(changedAt, current.id);
+          db.prepare(`UPDATE rooms SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+          audit.append({
+            action,
+            actor: request.user,
+            entityType: 'ROOM',
+            entityId: current.id,
+            changes,
+            createdAt: changedAt,
+          });
+        });
+      } catch {
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+
+      response.set('Cache-Control', 'no-store');
+      return response.json({ room: roomSummary(db.prepare('SELECT * FROM rooms WHERE id = ?').get(current.id)) });
+    }
+  };
+}
+
+// GET /api/rooms. Mount behind `requireAuthentication()` — every logged-in role may list and search
+// rooms (SPEC §3, DECISION C: the borrower needs the list for US-13). Read-only, so no write method exists.
+export function listRoomsRoute(db) {
+  return function listRooms(request, response) {
+    // Express 5 turns a repeated parameter into an array; that is not the documented single-valued filter, so it
+    // is rejected rather than silently passed to SQL.
+    const scalar = (value) => value === undefined || typeof value === 'string';
+    const { q, isActive } = request.query;
+    const valid = scalar(q) && scalar(isActive) &&
+      (q === undefined || q.length <= MAX_PARAM_LENGTH) &&
+      (isActive === undefined || ['1', '0', 'all'].includes(isActive));
+    if (!valid) return invalid(response);
+    const where = [];
+    const params = [];
+    if ((isActive ?? '1') !== 'all') {
+      where.push('is_active = ?');
+      params.push(Number(isActive ?? '1'));
+    }
+    if (q !== undefined) {
+      const pattern = `%${escapeLike(q.toLowerCase())}%`;
+      where.push("(LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(location) LIKE ? ESCAPE '\\' OR LOWER(code) LIKE ? ESCAPE '\\')");
+      params.push(pattern, pattern, pattern);
+    }
+    const rows = db.prepare(
+      `SELECT * FROM rooms ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY code`,
+    ).all(...params);
+    response.set('Cache-Control', 'no-store');
+    return response.json({ rooms: rows.map(roomSummary) });
+  };
+}
+
+// GET /api/rooms/:id. Mount behind `requireAuthentication()`; read-only.
+export function getRoomRoute(db) {
+  return function getRoom(request, response) {
+    const row = db.prepare('SELECT * FROM rooms WHERE id = ?').get(request.params.id);
+    if (!row) return notFound(request, response);
+    response.set('Cache-Control', 'no-store');
+    return response.json({ room: roomSummary(row) });
+  };
+}
+
 // Body errors from the bounded JSON parser: oversize 413, malformed 400. Answers before the generic 500 so a bad
 // body is never reported as a server fault. A function, not an arrow: Express only treats 4-argument ones as
 // error handlers.
@@ -686,7 +1076,7 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
   const auth = createAuthRouter(db, { secureCookie: nodeEnv === 'production' });
   app.use('/api/auth', auth.router);
 
-  const { requireRole, MESSAGES } = createRoleGuards({ resolveSession: auth.resolveSession });
+  const { requireRole, requireAuthentication, MESSAGES } = createRoleGuards({ resolveSession: auth.resolveSession });
 
   // Session-dependent entry points stay uncacheable and precede the static placeholder.
   app.get(['/', '/index.html'], (request, response) => {
@@ -727,6 +1117,13 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
   // other method falls through to the standard 404.
   app.patch('/api/assets/:id/status', requireRole(denyJson, ...ASSET_CREATORS), patchAssetStatusRoute(db));
   app.patch('/api/assets/:id/location', requireRole(denyJson, ...ASSET_CREATORS), patchAssetLocationRoute(db));
+
+  // US-06. POST/PATCH are staff/supervisor only; GET is any logged-in role (SPEC-US-06 §3, DECISION C).
+  // Only the mounted methods exist on these paths, so every other method falls through to the standard 404.
+  app.post('/api/rooms', requireRole(denyJson, ...ASSET_CREATORS), createRoomRoute(db));
+  app.patch('/api/rooms/:id', requireRole(denyJson, ...ASSET_CREATORS), patchRoomRoute(db));
+  app.get('/api/rooms', requireAuthentication(), listRoomsRoute(db));
+  app.get('/api/rooms/:id', requireAuthentication(), getRoomRoute(db));
 
   // Decision 404 keeps the standard status/body but must not be cached (SPEC §3).
   app.post(
