@@ -271,8 +271,6 @@ test('POST /api/rooms validates the body and names missing required fields', asy
     });
 
     const cases = [
-      [{ ...VALID_BODY, name: '' }, 'empty name'],
-      [{ ...VALID_BODY, name: '   ' }, 'blank name'],
       [{ ...VALID_BODY, name: 'x'.repeat(129) }, 'name over 128'],
       [{ ...VALID_BODY, location: 'x'.repeat(129) }, 'location over 128'],
       [{ ...VALID_BODY, capacity: 0 }, 'capacity zero'],
@@ -295,6 +293,16 @@ test('POST /api/rooms validates the body and names missing required fields', asy
           : 'Body request tidak valid.' },
       }, label);
     }
+    const emptyName = await createRoom(baseUrl, staff, { ...VALID_BODY, name: '' });
+    assert.equal(emptyName.status, 400);
+    assert.deepEqual(await emptyName.json(), {
+      error: { code: 'VALIDATION_ERROR', message: 'Field wajib belum diisi: Nama ruangan.' },
+    });
+    const blankName = await createRoom(baseUrl, staff, { ...VALID_BODY, name: '   ' });
+    assert.equal(blankName.status, 400);
+    assert.deepEqual(await blankName.json(), {
+      error: { code: 'VALIDATION_ERROR', message: 'Field wajib belum diisi: Nama ruangan.' },
+    });
     const emptyResponsible = await createRoom(baseUrl, staff, { ...VALID_BODY, responsibleUserId: '' });
     assert.equal(emptyResponsible.status, 400);
     assert.deepEqual(await emptyResponsible.json(), {
@@ -515,7 +523,7 @@ test('GET /api/rooms lists active rooms ordered by code and searches name, locat
     assert.deepEqual(byName.map((room) => room.id), ['room-lab-1', 'room-lab-2']);
     const byNameUpper = (await (await listRooms(baseUrl, staff, '?q=LAB')).json()).rooms;
     assert.deepEqual(byNameUpper.map((room) => room.id), ['room-lab-1', 'room-lab-2'], 'the search is case-insensitive');
-    const byLocation = (await (await listRooms(baseUrl, staff, '?q=Gedung B')).json()).rooms;
+    const byLocation = (await (await listRooms(baseUrl, staff, '?q=Dummy B')).json()).rooms;
     assert.deepEqual(byLocation.map((room) => room.id), ['room-aula']);
     const byCode = (await (await listRooms(baseUrl, staff, '?q=R-02')).json()).rooms;
     assert.deepEqual(byCode.map((room) => room.id), ['room-lab-2']);
