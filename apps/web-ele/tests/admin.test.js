@@ -16,7 +16,7 @@ const event = {
 test('validAuditEvent accepts the contract, null changes, and rejects malformed events', () => {
   assert.equal(validAuditEvent(event), true);
   assert.equal(validAuditEvent({ ...event, changes: { role: { before: 'STAFF_LAPANGAN' } } }), false);
-  assert.equal(validAuditEvent({ ...event, changes: { role: { before: null, after: false } } }), false);
+  assert.equal(validAuditEvent({ ...event, changes: { role: { before: null, after: {} } } }), false);
   assert.equal(validAuditEvent({ ...event, actor: { username: 'admin.dummy', role: 'UNKNOWN' } }), false);
   assert.equal(validAuditEvent({ ...event, createdAt: 'bukan-waktu' }), false);
   assert.equal(validAuditEvent(null), false);
