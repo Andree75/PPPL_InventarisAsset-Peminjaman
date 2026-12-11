@@ -16,7 +16,7 @@ const event = {
 test('validAuditEvent accepts the contract, null changes, and rejects malformed events', () => {
   assert.equal(validAuditEvent(event), true);
   assert.equal(validAuditEvent({ ...event, changes: { role: { before: 'STAFF_LAPANGAN' } } }), false);
-  assert.equal(validAuditEvent({ ...event, changes: { role: { before: null, after: false } } }), false);
+  assert.equal(validAuditEvent({ ...event, changes: { role: { before: null, after: {} } } }), false);
   assert.equal(validAuditEvent({ ...event, actor: { username: 'admin.dummy', role: 'UNKNOWN' } }), false);
   assert.equal(validAuditEvent({ ...event, createdAt: 'bukan-waktu' }), false);
   assert.equal(validAuditEvent(null), false);
@@ -30,6 +30,16 @@ test('validAuditEvent accepts ASSET_CREATE events from asset registration', () =
 test('validAuditEvent accepts ASSET_STATUS_CHANGE and ASSET_LOCATION_CHANGE events', () => {
   assert.equal(validAuditEvent({ ...event, action: 'ASSET_STATUS_CHANGE', entityType: 'ASSET', entityId: 'asset-laptop-07', changes: { status: { before: 'TERSEDIA', after: 'PERBAIKAN' } } }), true);
   assert.equal(validAuditEvent({ ...event, action: 'ASSET_LOCATION_CHANGE', entityType: 'ASSET', entityId: 'asset-laptop-07', changes: { roomId: { before: 'room-lab-1', after: 'room-lab-2' } } }), true);
+});
+
+test('validAuditEvent accepts ROOM_CREATE/ROOM_UPDATE/ROOM_DEACTIVATE/ROOM_REACTIVATE with numeric and boolean changes', () => {
+  const roomEvent = { ...event, entityType: 'ROOM', entityId: 'room-aula' };
+  assert.equal(validAuditEvent({ ...roomEvent, action: 'ROOM_CREATE', changes: { code: { before: null, after: 'R-03' }, capacity: { before: null, after: 100 }, isActive: { before: null, after: true } } }), true);
+  assert.equal(validAuditEvent({ ...roomEvent, action: 'ROOM_UPDATE', changes: { capacity: { before: 100, after: 120 } } }), true);
+  assert.equal(validAuditEvent({ ...roomEvent, action: 'ROOM_DEACTIVATE', changes: { isActive: { before: true, after: false } } }), true);
+  assert.equal(validAuditEvent({ ...roomEvent, action: 'ROOM_REACTIVATE', changes: { isActive: { before: false, after: true } } }), true);
+  assert.equal(validAuditEvent({ ...roomEvent, action: 'ROOM_DELETE', changes: {} }), false);
+  assert.equal(validAuditEvent({ ...roomEvent, action: 'ROOM_UPDATE', changes: { capacity: { before: 100, after: Number.NaN } } }), false);
 });
 
 test('updateRole sends only the documented role payload', async (t) => {

@@ -57,6 +57,10 @@ const actionNames: Record<AuditEvent['action'], string> = {
   ASSET_LOCATION_CHANGE: 'Perubahan lokasi aset',
   ASSET_STATUS_CHANGE: 'Perubahan status aset',
   ASSET_UPDATE: 'Perubahan aset',
+  ROOM_CREATE: 'Penambahan ruangan',
+  ROOM_DEACTIVATE: 'Penonaktifan ruangan',
+  ROOM_REACTIVATE: 'Pengaktifan kembali ruangan',
+  ROOM_UPDATE: 'Perubahan ruangan',
   USER_ROLE_UPDATE: 'Perubahan peran pengguna',
 };
 
@@ -178,10 +182,18 @@ function formatTime(value: string) {
   return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
 }
 
-function formatValue(value: AuditValue) {
+function formatValue(field: string, value: AuditValue) {
   if (value === null || value === '') return '—';
+  if (typeof value === 'boolean') return field === 'isActive' ? (value ? 'Aktif' : 'Nonaktif') : (value ? 'Ya' : 'Tidak');
+  if (typeof value === 'number') return String(value);
   return roleNames[value as User['role']] || value;
 }
+
+const entityNames: Record<AuditEvent['entityType'], string> = {
+  ASSET: 'Aset',
+  ROOM: 'Ruangan',
+  USER: 'Pengguna',
+};
 
 onMounted(() => {
   loadUsers();
@@ -259,10 +271,11 @@ onMounted(() => {
             <ElOption label="Semua entitas" value="" />
             <ElOption label="Pengguna" value="USER" />
             <ElOption label="Aset" value="ASSET" />
+            <ElOption label="Ruangan" value="ROOM" />
           </ElSelect>
         </ElFormItem>
         <ElFormItem label="ID entitas (opsional)" class="mb-0">
-          <ElInput id="audit-entity-id" v-model="filterId" :disabled="auditLoading || !filterType" placeholder="ID pengguna atau aset" />
+          <ElInput id="audit-entity-id" v-model="filterId" :disabled="auditLoading || !filterType" placeholder="ID pengguna, aset, atau ruangan" />
         </ElFormItem>
         <ElFormItem class="mb-0">
           <div class="flex gap-2">
@@ -294,14 +307,14 @@ onMounted(() => {
               </template>
             </ElTableColumn>
             <ElTableColumn label="Entitas" min-width="170">
-              <template #default="{ row }">{{ row.entityType === 'USER' ? 'Pengguna' : 'Aset' }}: {{ row.entityId }}</template>
+              <template #default="{ row }">{{ entityNames[row.entityType] }}: {{ row.entityId }}</template>
             </ElTableColumn>
             <ElTableColumn label="Perubahan" min-width="220">
               <template #default="{ row }">
                 <dl class="m-0">
                   <div v-for="(change, field) in row.changes" :key="field" class="mb-2 last:mb-0">
                     <dt class="text-xs text-muted-foreground">{{ field }}</dt>
-                    <dd class="m-0">{{ formatValue(change.before) }} → {{ formatValue(change.after) }}</dd>
+                    <dd class="m-0">{{ formatValue(field, change.before) }} → {{ formatValue(field, change.after) }}</dd>
                   </div>
                 </dl>
               </template>
