@@ -8,16 +8,17 @@ Dokumen teknis untuk pengembang dan reviewer. Panduan pengguna ada di [`../READM
 |---|---|---|
 | Runtime | Node.js **24.2+** | Wajib: `node:sqlite` dan `import.meta.main` untuk skrip seed/reset |
 | HTTP | Express **5** | Satu-satunya dependency runtime |
-| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js`; `001_init.sql` + `002_audit_events.sql` + `003_audit_asset_create.sql` + `004_audit_asset_transition.sql` |
-| Audit | Tabel `audit_events` append-only | Service `backend/src/audit.js`; aksi `ASSET_UPDATE`, `ASSET_CREATE`, `ASSET_STATUS_CHANGE`, `ASSET_LOCATION_CHANGE`, `USER_ROLE_UPDATE`; tiga trigger menolak UPDATE, DELETE, dan INSERT ulang id yang sama |
+| Database | SQLite via `node:sqlite` | File tunggal, migrasi SQL eksplisit di `backend/src/db/migrate.js`; `001_init.sql` + `002_audit_events.sql` + `003_audit_asset_create.sql` + `004_audit_asset_transition.sql` + `005_audit_room_actions.sql` |
+| Audit | Tabel `audit_events` append-only | Service `backend/src/audit.js`; aksi `ASSET_UPDATE`, `ASSET_CREATE`, `ASSET_STATUS_CHANGE`, `ASSET_LOCATION_CHANGE`, `USER_ROLE_UPDATE`, `ROOM_CREATE`, `ROOM_UPDATE`, `ROOM_DEACTIVATE`, `ROOM_REACTIVATE` untuk entitas `ASSET`, `USER`, dan `ROOM`; tiga trigger menolak UPDATE, DELETE, dan INSERT ulang id yang sama |
 | Frontend | Vue 3 + Vben Admin 5.5.9 + Vite | Multi-page di `apps/web-ele/`; output publik `frontend/dist/pages/`, shell admin `frontend/dist/private/` |
 | Test | `node:test` + `node:assert` | `pnpm test` (backend) dan `pnpm run test:frontend` |
 | Lint | ESLint | `pnpm run lint` |
 | Container | Docker + Docker Compose v2 | Satu service `app`, port 3000, volume `app-data` di `/app/data` |
+| Kontrak API | OpenAPI **v0.7.0** | `docs/contracts/openapi.yaml` |
 
 Keputusan stack beserta alternatif yang ditolak ada di [`adr/ADR-001-stack.md`](adr/ADR-001-stack.md).
 
-**Migrasi frontend Vue/Vben aktif.** Login mengikuti thumbnail referensi Figma dua panel sejauh yang dapat diakses; dashboard/admin memakai komponen Vben. Hanya fitur existing yang diaktifkan: login cookie, profil/role/unit, daftar akun read-only, logout, dan **pendaftaran aset** (Staf Lapangan/Supervisor Sarpras). Sidebar berisi Dashboard, Kelola akun khusus Super Admin, serta Pendaftaran aset untuk peran pendaftar; demo, statistik, dan kontrol tanpa API tidak diaktifkan.
+**Migrasi frontend Vue/Vben aktif.** Login mengikuti thumbnail referensi Figma dua panel sejauh yang dapat diakses; dashboard/admin memakai komponen Vben. Hanya fitur existing yang diaktifkan: login cookie, profil/role/unit, daftar akun read-only, logout, **pendaftaran aset** (Staf Lapangan/Supervisor Sarpras), dan **master ruangan** (baca/cari untuk semua peran login; tulis hanya Staf Lapangan/Supervisor Sarpras). Sidebar berisi Dashboard, Kelola akun khusus Super Admin, serta Pendaftaran aset untuk peran pendaftar; master ruangan dibuka lewat kartu dashboard untuk semua peran login; demo, statistik, dan kontrol tanpa API tidak diaktifkan.
 
 ADR awal US-00 mencatat fondasi monolit dan SQLite; keputusan frontend statis di ADR tersebut telah digantikan oleh migrasi Vue issue #33. PostgreSQL tetap belum dimigrasikan.
 
@@ -44,18 +45,19 @@ backend/src/
   audit.js         # append-only audit + withAudit (transaksi bersama perubahan data)
   transitions.js   # state machine status aset: tabel transisi, canTransition, manualTransitions (US-05)
 apps/web-ele/                   # sumber Vue multi-page
-  login.html, dashboard.html, admin.html
+  login.html, dashboard.html, admin.html, assets.html, rooms.html
   src/api/core/auth.ts           # fetch same-origin + validasi kontrak API
   src/api/core/admin.ts          # updateRole + listAudit, validasi kontrak audit
   src/api/core/assets.ts         # createAsset + updateAssetStatus/updateAssetLocation + MANUAL_TRANSITIONS (cermin tabel backend) + list referensi (unit/ruangan/pengguna), validasi kontrak aset
+  src/api/core/rooms.ts          # listRooms/getRoom/createRoom/updateRoom + validasi kontrak ruangan dan peran tulis
   src/store/auth.ts              # login, sesi, logout; bukan sumber otorisasi
   src/router/                    # URL HTML existing
   src/layouts/basic.vue          # shell Vben dan sidebar sesuai role server
-  src/views/                     # login, dashboard, admin (daftar akun + ubah peran + audit read-only), assets (form registrasi aset)
+  src/views/                     # login, dashboard, admin (daftar akun + ubah peran + audit read-only), assets (form registrasi aset + status/lokasi), rooms (master ruangan)
 packages/, internal/            # fondasi Vben 5.5.9 (MIT)
 scripts/build-frontend.js       # output publik/private
 frontend/dist/pages/            # root statis (publik)
-  index.html, login.html, dashboard.html, assets/
+  index.html, login.html, dashboard.html, assets/, rooms/
 frontend/dist/private/          # di luar root statis
   admin.html                    # shell halaman admin, hanya lewat route ber-guard
 ```
@@ -74,13 +76,18 @@ Tidak ada API gateway, worker terpisah, cache eksternal, atau database server. S
 | `/api/auth/logout` | POST | publik | `200 {loggedOut:true}` |
 | `/api/admin/users` | GET | `SUPER_ADMIN` | `200 {users:[...]}`; anon `401`; peran lain `403` |
 | `/api/admin/users/:username/role` | PATCH | `SUPER_ADMIN` | `200 {user:{...}}`; anon `401`; non-admin `403`; username tidak ada `404`; body salah `400`; bukan JSON `415`; `409 LAST_SUPER_ADMIN` bila menurunkan Super Admin aktif terakhir; peran sama = `200` tanpa event |
-| `/api/admin/audit` | GET | `SUPER_ADMIN` | `200 {events:[...]}` terbaru dulu; filter opsional `entityType=ASSET\|USER` + `entityId`; `entityType` di luar enum atau `entityId` tanpa `entityType` → `400`; method lain `404` |
+| `/api/admin/audit` | GET | `SUPER_ADMIN` | `200 {events:[...]}` terbaru dulu; filter opsional `entityType=ASSET\|USER\|ROOM` + `entityId`; `entityType` di luar enum atau `entityId` tanpa `entityType` → `400`; method lain `404` |
 | `/api/assets` | POST | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `201 {"asset":{...}}`; nomor `AST-NNN` server-generated, status awal `TERSEDIA`, event `ASSET_CREATE` atomik; anon `401`; peminjam/admin `403`; field wajib kosong, referensi tak dikenal/tidak aktif, atau `assetNumber` dari klien → `400`; bukan JSON `415` |
 | `/api/assets/:id/status` | PATCH | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"asset":{...}}`; body tepat `{"toStatus"}`; hanya 5 transisi manual (lihat subbagian state machine di bawah), sisanya `409 TRANSITION_NOT_ALLOWED`; event `ASSET_STATUS_CHANGE` atomik; anon `401`; peminjam/admin `403`; `toStatus` tak dikenal → `400`; bukan JSON `415` |
 | `/api/assets/:id/location` | PATCH | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"asset":{...}}`; body tepat `{"roomId"}`; hanya saat status `TERSEDIA`, bila tidak `409 TRANSITION_NOT_ALLOWED`; event `ASSET_LOCATION_CHANGE` atomik; ruangan tak dikenal/tidak aktif → `400`; anon `401`; peminjam/admin `403`; bukan JSON `415` |
 | `/api/reference/units` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"units":[{id,code,name}]}` urut `code`; anon `401`; peran lain `403` |
 | `/api/reference/rooms` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"rooms":[{id,code,name,location}]}` hanya aktif, urut `code`; anon `401`; peran lain `403` |
 | `/api/reference/users` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"users":[{id,username,displayName,role,unitId}]}` hanya aktif, urut `username`, tanpa email/hash/token; anon `401`; peran lain `403` |
+| `POST /api/rooms` | POST | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `201 {"room":{...}}`; body tepat `{name,location,capacity,responsibleUserId}`, `id` `room-<slug>` dan `code` `R-NN` server-generated, event `ROOM_CREATE` atomik; anon `401`; peminjam/admin `403`; field hilang/tidak valid, penanggung jawab tak dikenal, field tambahan termasuk `id`/`code` dari klien → `400`; bentrok kode → `409`; bukan JSON `415` |
+| `PATCH /api/rooms/:id` | PATCH | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` | `200 {"room":{...}}`; body sebagian dari `{name,location,capacity,responsibleUserId,isActive}`, minimal satu field; perubahan field data → `ROOM_UPDATE`, hanya `isActive` → `ROOM_DEACTIVATE`/`ROOM_REACTIVATE`, semuanya atomik; `isActive` bersama field lain → `400`; ruangan tak dikenal `404`; anon `401`; peminjam/admin `403`; bukan JSON `415`; tanpa perubahan = `200` tanpa event |
+| `GET /api/rooms` | GET | semua peran login | `200 {"rooms":[...]}` urut `code`; `?q=` substring case-insensitive pada `name`/`location`/`code`; `?isActive=1\|0\|all` (default `1`); anon `401` |
+| `GET /api/rooms/:id` | GET | semua peran login | `200 {"room":{...}}`; ruangan tak dikenal `404`; anon `401` |
+| `/rooms.html` | GET | semua peran login (via dashboard) | Route Vue di layout basic (`views/rooms/index.vue`); daftar/cari/filter untuk semua peran login, kontrol tambah/ubah/nonaktifkan/aktifkan kembali hanya `STAFF_LAPANGAN`/`SUPERVISOR_SARPRAS`; otorisasi ditegakkan server pada endpoint ruangan |
 | `/assets.html` | GET | `STAFF_LAPANGAN`, `SUPERVISOR_SARPRAS` (via dashboard) | Route Vue di layout basic (`views/assets/index.vue`); dibuka lewat kartu Pendaftaran aset di dashboard; blok aset yang baru didaftar memuat kontrol ubah status/lokasi; otorisasi ditegakkan server pada `POST /api/assets`, dua PATCH, dan endpoint referensi |
 | `/admin.html` | GET/HEAD | `SUPER_ADMIN` | `200` shell dari `frontend/dist/private/`; anon `302 → /login.html`; peran lain `403` HTML |
 | varian penulisan path admin (`/%61dmin.html`, `/admin%2Ehtml`, `//admin.html`, `/./admin.html`, `/x/%2e%2e/admin.html`) | GET | sama dengan `/admin.html` | guard menormalkan path seperti `express.static`, jadi hasilnya identik: anon `302`, non-admin `403`, admin `200` |
@@ -118,18 +125,26 @@ Lima transisi manual lewat `PATCH /api/assets/:id/status`: `TERSEDIA → PERBAIK
 
 `PATCH /api/assets/:id/status` menerima body tepat `{"toStatus"}` dan `PATCH /api/assets/:id/location` body tepat `{"roomId"}`; keduanya mengembalikan `200 {"asset": AssetSummary}`. Transisi diperiksa `backend/src/transitions.js`: lima transisi manual diizinkan, transisi alur (`TERSEDIA → DIPINJAM`, `DIPINJAM → *`) dijawab `409 TRANSITION_NOT_ALLOWED` dengan pesan yang menyebut status lama, status tujuan, dan alasan, dan transisi ke status yang sama atau status tak dikenal juga ditolak. Perubahan status/lokasi ditulis bersama satu event audit (`ASSET_STATUS_CHANGE` dengan `changes.status.before`/`after`, `ASSET_LOCATION_CHANGE` dengan `changes.roomId.before`/`after`) dalam satu transaksi `withAudit`; kegagalan audit → `500` dan data tidak berubah. Pindah ke ruangan yang sama dijawab `200` tanpa event (no-op). Ubah lokasi hanya saat status `TERSEDIA`; ruangan harus ada dan aktif.
 
+
+`POST /api/rooms` menerima body tepat `{"name","location","capacity","responsibleUserId"}` dan mengembalikan `201 {"room": RoomSummary}`. `RoomSummary` tepat berisi `id`, `code`, `name`, `location`, `capacity`, `responsibleUserId`, dan `isActive`. Nama/lokasi di-trim, tidak boleh kosong, dan maksimal 128 karakter; `capacity` bilangan bulat ≥ 1; `responsibleUserId` harus pengguna yang ada. Field wajib yang hilang dijawab `400 VALIDATION_ERROR` dengan pesan yang menyebut field-nya; pelanggaran bentuk lain memakai pesan generik. `id` berbentuk `room-<slug-nama>` (bentrok slug diberi akhiran penomoran + retry) dan `code` unik berbentuk `R-NN`, keduanya dibuat server dan tidak boleh dikirim klien. INSERT ruangan dan satu event `ROOM_CREATE` (`entityType ROOM`) ditulis dalam transaksi yang sama.
+
+`PATCH /api/rooms/:id` menerima sebagian field `name`, `location`, `capacity`, `responsibleUserId`, dan `isActive`, minimal satu field, lalu mengembalikan `200 {"room": RoomSummary}`. Perubahan field data menulis `ROOM_UPDATE`; perubahan hanya `isActive` menulis `ROOM_DEACTIVATE` saat `true → false` atau `ROOM_REACTIVATE` saat `false → true`; menggabungkan `isActive` dengan field lain dalam satu request ditolak `400`, supaya satu event hanya memuat satu jenis perubahan. Tidak ada endpoint hapus ruangan. Menonaktifkan diizinkan walau ruangan masih berisi aset: aset tetap terikat dan tidak dipindah otomatis, tetapi ruangan nonaktif tidak muncul di `GET /api/reference/rooms` dan tidak dapat dipilih untuk pendaftaran aset baru atau pemindahan lokasi aset. Request tanpa perubahan dijawab `200` tanpa event. Seluruh respons ruangan memakai `Cache-Control: no-store` dan envelope error `{error:{code,message}}`.
+
+`GET /api/rooms` tersedia untuk semua peran yang sudah login dan mengembalikan daftar urut `code` tanpa paginasi. Query `q` dicocokkan sebagai substring case-insensitive ke `name`, `location`, dan `code`; `isActive=1` (default) hanya memuat ruangan aktif, `isActive=0` hanya nonaktif, dan `isActive=all` memuat keduanya. `GET /api/rooms/:id` mengembalikan satu `RoomSummary` atau `404` bila id tidak dikenal.
+
 ## 4. Keamanan dan perilaku
 
 - **Root mengikuti sesi.** `GET`/`HEAD` `/` dan `/index.html` dijawab route sebelum static: `302` ke `/dashboard.html` bila `resolveSession` menemukan sesi aktif, ke `/login.html` bila tidak, selalu `Cache-Control: no-store`. Karena sesi dibaca ulang dari DB, akun nonaktif diperlakukan seperti anonymous. Method lain jatuh ke `404` standar. **Residual SEC-20 (low):** varian ejaan `index.html` yang dinormalisasi static server dapat menyajikan placeholder publik `200`, bukan redirect; tidak ada data akun atau bypass otorisasi dan diterima untuk US-02.
 
 - **Peran berasal dari server.** `resolveSession` membaca ulang baris `users` aktif pada setiap request. Role/unit/username di body, query, header, atau JavaScript klien tidak pernah dipercaya. Perubahan peran atau `is_active=0` langsung berlaku pada request berikutnya tanpa login ulang.
+- **Master ruangan.** Baca/cari ruangan diizinkan untuk semua peran login, tetapi tambah/ubah/nonaktifkan/aktifkan kembali hanya untuk `STAFF_LAPANGAN` dan `SUPERVISOR_SARPRAS`; peran selalu berasal dari sesi server. Tidak ada endpoint hapus ruangan. Ruangan nonaktif tetap dapat dilihat pada daftar master dengan filter nonaktif/semua agar bisa diaktifkan kembali, tetapi dikeluarkan dari endpoint referensi dan ditolak sebagai lokasi aset baru atau tujuan pindah lokasi. Perubahan `isActive` tidak boleh digabung dengan perubahan field lain dalam satu request.
 - **State machine status aset.** Transisi status hanya ditegakkan server oleh `backend/src/transitions.js`; frontend hanya menampilkan transisi manual yang valid (cermin `MANUAL_TRANSITIONS`) dan server tetap menolak yang lain dengan `409 TRANSITION_NOT_ALLOWED`. Ubah lokasi hanya saat `TERSEDIA`; tanpa endpoint ubah/hapus log audit.
 - **Sesi** adalah token acak di `Map` in-memory (token di-hash SHA-256 sebagai kunci), TTL 8 jam, cookie `HttpOnly; SameSite=Strict; Path=/` (plus `Secure` bila `NODE_ENV=production`). Restart proses menghapus semua sesi.
 - **Rate limit login** in-memory: 5 kegagalan per kombinasi IP+username (username dinormalisasi trim + lowercase) dalam 10 menit, lalu `429 LOGIN_RATE_LIMITED` dengan `Retry-After`.
 - **Origin check** pada POST auth: `Origin` yang host-nya berbeda dari `Host` ditolak `403 ORIGIN_NOT_ALLOWED`. Tidak ada CORS.
 - **Batas body**: 16 KB, `Content-Type` harus JSON, timeout baca 10 detik.
 - **Pesan error** memakai envelope `{error:{code,message}}` dengan kode `AUTHENTICATION_REQUIRED`, `FORBIDDEN`, `INVALID_CREDENTIALS`, `VALIDATION_ERROR`, `TRANSITION_NOT_ALLOWED`, `LOGIN_RATE_LIMITED`.
-- **Cache**: semua respons auth, `/api/admin/users`, dan `/admin.html` (termasuk penolakan dan redirect) memakai `Cache-Control: no-store`; HTML yang dihasilkan server juga `X-Content-Type-Options: nosniff`. Route keputusan juga `no-store` pada `401`, `403`, dan `404`.
+- **Cache**: semua respons auth, `/api/admin/users`, dan `/admin.html` (termasuk penolakan dan redirect) memakai `Cache-Control: no-store`; HTML yang dihasilkan server juga `X-Content-Type-Options: nosniff`. Route keputusan juga `no-store` pada `401`, `403`, dan `404`; seluruh respons endpoint ruangan juga `no-store`.
 - **Audit append-only.** `audit_events` hanya bisa ditambah. Tiga trigger `RAISE(ABORT)` menolak `UPDATE`, `DELETE`, dan `INSERT` dengan `id` yang sudah ada (menutup `INSERT OR REPLACE`, yang menimpa baris tanpa memicu trigger update/delete). Tidak ada route maupun tombol untuk mengubah atau menghapus log. Snapshot `actor_username`/`actor_role` menjaga riwayat tetap benar setelah akun berubah.
 - **Audit atomik dengan perubahan data.** `withAudit` menjalankan `BEGIN` → perubahan data → `INSERT` audit → `COMMIT`; error apa pun `ROLLBACK` dan route menjawab `500 Internal server error` tanpa data berubah. Tidak ada event yatim dan tidak ada perubahan data tanpa log.
 - **Shell admin tidak publik.** `admin.html` hanya ada di `frontend/dist/private/`, di luar root statis. Satu route ber-guard (`requireRole('SUPER_ADMIN')` untuk GET/HEAD) mengirimnya dengan `sendFile` ke path tetap; alias filesystem, dot segment, dan sufiks berakhir `404`.
@@ -144,7 +159,7 @@ Lima transisi manual lewat `PATCH /api/assets/:id/status`: `TERSEDIA → PERBAIK
 ## 5. Database dan data sintetis
 
 - Lokasi default `data/campusasset.sqlite` (relatif ke root repo); `DATA_DIR` dan `DB_PATH` dapat diubah untuk Node.js lokal. `DB_PATH` harus berada di dalam `DATA_DIR`, jika tidak `pnpm run db:reset` menolak.
-- Skema saat ini 4 migrasi: `001_init.sql` (domain: unit, user, ruangan, aset, peminjaman), `002_audit_events.sql` (tabel `audit_events` append-only + 3 trigger), `003_audit_asset_create.sql` (aksi `ASSET_CREATE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang), `004_audit_asset_transition.sql` (aksi `ASSET_STATUS_CHANGE` + `ASSET_LOCATION_CHANGE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang).
+- Skema saat ini 5 migrasi: `001_init.sql` (domain: unit, user, ruangan, aset, peminjaman), `002_audit_events.sql` (tabel `audit_events` append-only + 3 trigger), `003_audit_asset_create.sql` (aksi `ASSET_CREATE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang), `004_audit_asset_transition.sql` (aksi `ASSET_STATUS_CHANGE` + `ASSET_LOCATION_CHANGE`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang), `005_audit_room_actions.sql` (aksi `ROOM_CREATE` + `ROOM_UPDATE` + `ROOM_DEACTIVATE` + `ROOM_REACTIVATE` dan entitas `ROOM`: rebuild tabel audit dengan CHECK diperluas, data lama disalin utuh, 3 trigger dibuat ulang; tabel `rooms` sendiri sudah ada sejak migrasi 001).
 - Migrasi dan seed berjalan otomatis saat server start. Seed idempoten.
 - Akun dummy (password `CampusAsset!2026`): `staff.dummy`, `peminjam.dummy`, `supervisor.dummy`, `admin.dummy`.
 - `pnpm run db:reset` menghapus file DB development lalu migrasi + seed ulang. Di Docker, restart `app` setelah reset agar proses memakai file baru.
@@ -156,8 +171,8 @@ Lima transisi manual lewat `PATCH /api/assets/:id/status`: `TERSEDIA → PERBAIK
 Perintah dasar:
 
 ```bash
-pnpm run test:frontend # 24 test kontrak klien API/auth/admin/aset/status-lokasi
-pnpm test          # 113 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi, registrasi aset, state machine status/lokasi
+pnpm run test:frontend # 33 test kontrak klien API/auth/admin/aset/status-lokasi/ruangan
+pnpm test          # 130 test backend: auth, session, rate limit, RBAC, guard path+alias, root redirect, audit, regresi, registrasi aset, state machine status/lokasi, master ruangan
 pnpm run lint
 pnpm build
 docker compose config
@@ -293,6 +308,76 @@ Invoke-WebRequest http://localhost:3000/api/auth/login -Method Post -SessionVari
 ```
 
 Verifikasi UI: login sebagai `staff.dummy`, daftarkan satu aset lewat dashboard — blok aset yang baru didaftar menampilkan kontrol **Ubah status dan lokasi**; pilih status **Perbaikan** dan simpan — halaman menampilkan status baru dan tautan ke audit log; kontrol lokasi tidak tampil selagi status `Perbaikan`, hanya keterangan alasannya; ubah status kembali ke **Tersedia**, lalu ubah lokasi — halaman menampilkan lokasi baru.
+
+### Smoke test master ruangan (bash + Docker)
+
+Jalankan dengan data sintetis terisolasi selagi aplikasi hidup. Langkah ini belum dijalankan untuk PR ini — hasil aktual menunggu verifikasi pengguna; yang tertulis di bawah adalah perilaku yang diharapkan dari kontrak US-06. Gunakan nama ruangan sintetis yang unik agar mudah dikenali dan tidak tertukar dengan data seed.
+
+Mulai aplikasi dari checkout lokal:
+
+```bash
+docker compose up --build -d
+curl -s http://localhost:3000/api/health
+```
+
+Gate test/lint/build tetap dijalankan dari checkout lokal. Pola container sekali pakai yang dipakai pengguna:
+
+```bash
+docker run --rm -it -v "$(pwd):/app" -w /app node:24-slim bash
+# di dalam container:
+corepack enable
+corepack prepare pnpm@10.12.4 --activate
+pnpm install --frozen-lockfile
+pnpm test
+pnpm run test:frontend
+pnpm run lint
+pnpm build
+```
+
+Smoke API ruangan dari host (bash):
+
+```bash
+# 1. Login staf -> cookie sesi di staff.txt
+curl -s -c staff.txt -H 'Content-Type: application/json' \
+  -d '{"username":"staff.dummy","password":"CampusAsset!2026"}' \
+  http://localhost:3000/api/auth/login
+
+# 2. Tambah ruangan sintetis -> 201, id room-<slug> + code R-NN dari server
+curl -s -b staff.txt -H 'Content-Type: application/json' \
+  -d '{"name":"Ruang Smoke US06","location":"Gedung Smoke","capacity":12,"responsibleUserId":"user-staff"}' \
+  http://localhost:3000/api/rooms | tee /tmp/room-smoke.json
+ROOM_ID=$(python3 -c 'import json; print(json.load(open("/tmp/room-smoke.json"))["room"]["id"])')
+
+# 3. Cari berdasarkan substring nama/lokasi/kode -> ruangan smoke tampil
+curl -s -b staff.txt 'http://localhost:3000/api/rooms?q=smoke%20us06'
+curl -s -b staff.txt 'http://localhost:3000/api/rooms?q=gedung%20smoke'
+
+# 4. Ubah kapasitas -> 200, event ROOM_UPDATE tercatat
+curl -s -b staff.txt -X PATCH -H 'Content-Type: application/json' \
+  -d '{"capacity":16}' "http://localhost:3000/api/rooms/$ROOM_ID"
+
+# 5. Nonaktifkan -> 200; hilang dari daftar aktif dan referensi, tetap ada di filter nonaktif
+curl -s -b staff.txt -X PATCH -H 'Content-Type: application/json' \
+  -d '{"isActive":false}' "http://localhost:3000/api/rooms/$ROOM_ID"
+curl -s -b staff.txt 'http://localhost:3000/api/rooms?q=smoke%20us06'
+curl -s -b staff.txt 'http://localhost:3000/api/rooms?q=smoke%20us06&isActive=0'
+curl -s -b staff.txt http://localhost:3000/api/reference/rooms
+
+# 6. Aktifkan kembali -> 200; tampil lagi pada daftar aktif
+curl -s -b staff.txt -X PATCH -H 'Content-Type: application/json' \
+  -d '{"isActive":true}' "http://localhost:3000/api/rooms/$ROOM_ID"
+curl -s -b staff.txt 'http://localhost:3000/api/rooms?q=smoke%20us06'
+
+# 7. Event ROOM_* tercatat (login admin, filter ROOM)
+curl -s -c admin.txt -H 'Content-Type: application/json' \
+  -d '{"username":"admin.dummy","password":"CampusAsset!2026"}' \
+  http://localhost:3000/api/auth/login
+curl -s -b admin.txt 'http://localhost:3000/api/admin/audit?entityType=ROOM'
+```
+
+Penolakan peran yang diharapkan: tanpa sesi, `GET /api/rooms` dijawab `401`; sebagai `peminjam.dummy`, `GET /api/rooms` dijawab `200` tetapi `POST /api/rooms` dan `PATCH /api/rooms/:id` dijawab `403`.
+
+Verifikasi UI: login sebagai `staff.dummy`, buka kartu **Master ruangan** di dashboard — daftar ruangan tampil; tambahkan ruangan sintetis lewat form — halaman menampilkan ruangan baru dan tautan ke audit log; cari memakai sebagian nama/lokasi/kode dan ubah filter aktif/nonaktif — hasil mengikuti kata kunci dan filter; ubah ruangan lalu simpan — nilai baru tampil; nonaktifkan dan konfirmasi — ruangan berlabel **Nonaktif** dan hilang dari filter aktif serta pilihan lokasi form aset; aktifkan kembali — ruangan tampil lagi pada filter aktif. Login sebagai `peminjam.dummy` — daftar dan pencarian tetap dapat dibuka, tetapi kontrol tambah/ubah/nonaktifkan tidak tersedia.
 
 ### Hasil terukur (US-02, container Linux)
 
