@@ -24,6 +24,7 @@ export default defineConfig({
         dashboard: resolve(import.meta.dirname, 'dashboard.html'),
         index: resolve(import.meta.dirname, 'index.html'),
         login: resolve(import.meta.dirname, 'login.html'),
+        rooms: resolve(import.meta.dirname, 'rooms.html'),
       },
     },
   },

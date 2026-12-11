@@ -143,9 +143,19 @@ watch(() => authStore.isAdmin, (isAdmin) => {
           <p class="mb-4 text-sm text-muted-foreground">Lihat akun, peran, unit, dan status aktif pengguna.</p>
           <ElButton type="primary" @click="open('/admin.html')">Buka kelola akun</ElButton>
         </AnalysisChartCard>
+        <AnalysisChartCard id="room-feature" role="region" title="Master ruangan" aria-labelledby="room-feature-heading">
+          <h2 id="room-feature-heading" class="visually-hidden">Master ruangan</h2>
+          <p class="mb-4 text-sm text-muted-foreground">Lihat daftar ruangan beserta lokasi, kapasitas, dan penanggung jawabnya.</p>
+          <ElButton type="primary" @click="open('/rooms.html')">Lihat master ruangan</ElButton>
+        </AnalysisChartCard>
       </div>
 
       <div v-else class="grid content-start gap-6">
+        <AnalysisChartCard id="room-feature" role="region" title="Master ruangan" aria-labelledby="room-feature-heading">
+          <h2 id="room-feature-heading" class="visually-hidden">Master ruangan</h2>
+          <p class="mb-4 text-sm text-muted-foreground">Lihat daftar ruangan beserta lokasi, kapasitas, dan penanggung jawabnya.</p>
+          <ElButton type="primary" @click="open('/rooms.html')">Lihat master ruangan</ElButton>
+        </AnalysisChartCard>
         <AnalysisChartCard v-if="canRegisterAsset" id="asset-feature" role="region" title="Pendaftaran aset" aria-labelledby="asset-feature-heading">
           <h2 id="asset-feature-heading" class="visually-hidden">Pendaftaran aset</h2>
           <p class="mb-4 text-sm text-muted-foreground">Daftarkan aset baru dengan nomor unik, kategori, lokasi, unit, dan penanggung jawab.</p>

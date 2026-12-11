@@ -11,6 +11,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'dashboard.html', component: () => import('#/views/dashboard/index.vue'), meta: { title: 'Dashboard' } },
       { path: 'admin.html', component: () => import('#/views/admin/index.vue'), meta: { title: 'Kelola akun' } },
       { path: 'assets.html', component: () => import('#/views/assets/index.vue'), meta: { title: 'Daftarkan aset' } },
+      { path: 'rooms.html', component: () => import('#/views/rooms/index.vue'), meta: { title: 'Master ruangan' } },
     ],
   },
 ];
