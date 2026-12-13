@@ -1045,6 +1045,105 @@ export function getRoomRoute(db) {
   };
 }
 
+// US-07: loan statuses that still bind the schedule (SPEC-US-07 decision A). The same definition binds
+// the US-08 conflict check, so search results and submission answers cannot disagree.
+const BLOCKING_LOAN_STATUSES = ['MENUNGGU', 'DISETUJUI', 'DISERAHKAN'];
+
+// ISO 8601 date-time with an explicit zone (Z or ±HH:MM). A zone-less value would be read in
+// server-local time by Date.parse, silently shifting the searched range, so it is rejected instead
+// of guessed; a date alone is not a date-time either.
+const DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+function parseDateTimeParam(value) {
+  if (typeof value !== 'string' || value.length > MAX_PARAM_LENGTH) return null;
+  const match = DATE_TIME_PATTERN.exec(value);
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second, zone] = match;
+  const monthNumber = Number(month);
+  const leapYear = Number(year) % 4 === 0 && (Number(year) % 100 !== 0 || Number(year) % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][monthNumber - 1];
+  // Date.parse alone would roll an impossible date (30 February) into the next month, so the
+  // components are range-checked first; only then is the value normalised to UTC.
+  if (monthNumber < 1 || monthNumber > 12 || Number(day) < 1 || Number(day) > daysInMonth ||
+      Number(hour) > 23 || Number(minute) > 59 || (second !== undefined && Number(second) > 59) ||
+      (zone !== 'Z' && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59))) {
+    return null;
+  }
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+// Public availability summary (OpenAPI AvailableAsset): flat, with readable unit/room names and no
+// responsible user or timestamps (SPEC-US-07 decision D). Room fields are null for an unplaced asset.
+const availableAssetSummary = (row) => ({
+  id: row.id,
+  assetNumber: row.asset_number,
+  name: row.name,
+  category: row.category,
+  unitId: row.unit_id,
+  unitName: row.unit_name,
+  roomId: row.room_id,
+  roomName: row.room_name,
+  roomLocation: row.room_location,
+});
+
+// GET /api/assets/available. Mount behind `requireAuthentication()` — every logged-in role may search
+// (SPEC-US-07 decision C). Read-only: no audit event, no data change. An asset is available when its
+// status is TERSEDIA and no blocking loan overlaps the range; overlap is half-open, so a loan ending
+// exactly when the range starts (or starting exactly when it ends) does not block.
+export function availableAssetsRoute(db) {
+  return function listAvailableAssets(request, response) {
+    // Express 5 turns a repeated parameter into an array; that is not the documented single-valued
+    // range, so it is rejected with the parameter named rather than silently passed to SQL.
+    const { startAt, endAt } = request.query;
+    const missing = [];
+    const invalidParams = [];
+    const parse = (name, value) => {
+      if (value === undefined) {
+        missing.push(name);
+        return null;
+      }
+      const parsed = parseDateTimeParam(value);
+      if (!parsed) invalidParams.push(name);
+      return parsed;
+    };
+    const start = parse('startAt', startAt);
+    const end = parse('endAt', endAt);
+    if (missing.length > 0 || invalidParams.length > 0) {
+      const parts = [];
+      if (missing.length > 0) parts.push(`Parameter ${missing.join(' dan ')} wajib diisi.`);
+      if (invalidParams.length > 0) parts.push(`Parameter ${invalidParams.join(' dan ')} tidak valid.`);
+      return response.status(400).set('Cache-Control', 'no-store')
+        .json({ error: { code: 'VALIDATION_ERROR', message: parts.join(' ') } });
+    }
+    if (end <= start) {
+      return response.status(400).set('Cache-Control', 'no-store')
+        .json({ error: { code: 'VALIDATION_ERROR', message: 'Parameter endAt harus setelah startAt.' } });
+    }
+    // Normalised to UTC ISO text, the same form loans.start_at/end_at are stored in, so the text
+    // comparison below is chronological.
+    const rows = db.prepare(
+      `SELECT a.id, a.asset_number, a.name, a.category, a.unit_id, u.name AS unit_name,
+              a.room_id, r.name AS room_name, r.location AS room_location
+         FROM assets a
+         JOIN units u ON u.id = a.unit_id
+         LEFT JOIN rooms r ON r.id = a.room_id
+        WHERE a.status = 'TERSEDIA'
+          AND NOT EXISTS (
+            SELECT 1 FROM loan_items li
+              JOIN loans l ON l.id = li.loan_id
+             WHERE li.asset_id = a.id
+               AND l.status IN (${BLOCKING_LOAN_STATUSES.map(() => '?').join(', ')})
+               AND l.start_at < ?
+               AND ? < l.end_at
+          )
+        ORDER BY a.asset_number`,
+    ).all(...BLOCKING_LOAN_STATUSES, end.toISOString(), start.toISOString());
+    response.set('Cache-Control', 'no-store');
+    return response.json({ assets: rows.map(availableAssetSummary) });
+  };
+}
+
 // Body errors from the bounded JSON parser: oversize 413, malformed 400. Answers before the generic 500 so a bad
 // body is never reported as a server fault. A function, not an arrow: Express only treats 4-argument ones as
 // error handlers.
@@ -1124,6 +1223,10 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
   app.patch('/api/rooms/:id', requireRole(denyJson, ...ASSET_CREATORS), patchRoomRoute(db));
   app.get('/api/rooms', requireAuthentication(), listRoomsRoute(db));
   app.get('/api/rooms/:id', requireAuthentication(), getRoomRoute(db));
+
+  // US-07. GET search is any logged-in role (SPEC-US-07 decision C); only GET is mounted on this
+  // path, so every other method falls through to the standard 404.
+  app.get('/api/assets/available', requireAuthentication(), availableAssetsRoute(db));
 
   // Decision 404 keeps the standard status/body but must not be cached (SPEC §3).
   app.post(
