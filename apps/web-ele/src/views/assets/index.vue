@@ -21,6 +21,7 @@ import {
   listReferenceUnits,
   listReferenceUsers,
   manualTransitions,
+  missingAssetFieldLabels,
   statusNames,
   updateAssetLocation,
   updateAssetStatus,
@@ -119,29 +120,33 @@ const referencesEmpty = computed(() =>
   referencesLoaded.value && (units.value.length === 0 || rooms.value.length === 0 || users.value.length === 0),
 );
 
-const canSubmit = computed(() =>
-  referencesLoaded.value
-  && !submitting.value
-  && name.value.trim().length > 0
-  && category.value.trim().length > 0
-  && roomId.value.length > 0
-  && unitId.value.length > 0
-  && responsibleUserId.value.length > 0,
-);
+// SPEC-US-04 §5: tombol hanya nonaktif saat referensi belum termuat atau
+// sedang menyimpan. Field wajib yang kurang tidak mematikan tombol secara
+// diam-diam; percobaan simpan menyebut fieldnya (AC2 issue #17).
+const canSubmit = computed(() => referencesLoaded.value && !submitting.value);
 
 async function submitAsset() {
   if (!canSubmit.value) return;
+  const data = {
+    name: name.value.trim(),
+    category: category.value.trim(),
+    unitId: unitId.value,
+    roomId: roomId.value,
+    responsibleUserId: responsibleUserId.value,
+  };
+  const missing = missingAssetFieldLabels(data);
+  if (missing.length > 0) {
+    submitStatus.value = '';
+    submitError.value = `Field wajib belum diisi: ${missing.join(', ')}.`;
+    await nextTick();
+    focus(submitErrorMessage.value);
+    return;
+  }
   submitting.value = true;
   submitError.value = '';
   submitStatus.value = '';
   try {
-    const body = await createAsset({
-      name: name.value.trim(),
-      category: category.value.trim(),
-      unitId: unitId.value,
-      roomId: roomId.value,
-      responsibleUserId: responsibleUserId.value,
-    });
+    const body = await createAsset(data);
     if (!validAsset(body.asset)) throw new Error('Invalid created asset');
     createdAsset.value = body.asset;
     newRoomId.value = body.asset.roomId;

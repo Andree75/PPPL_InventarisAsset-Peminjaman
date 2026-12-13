@@ -8,6 +8,7 @@ import {
   listReferenceUnits,
   listReferenceUsers,
   manualTransitions,
+  missingAssetFieldLabels,
   statusNames,
   updateAssetLocation,
   updateAssetStatus,
@@ -89,6 +90,32 @@ test('createAsset preserves the server validation message naming the missing fie
     assert.equal(error.message, 'Field wajib belum diisi: Kategori.');
     return true;
   });
+});
+
+test('missingAssetFieldLabels names exactly the one required field left empty', () => {
+  const complete = { name: 'Laptop 07', category: 'Elektronik', unitId: 'unit-sarpras', roomId: 'room-lab-1', responsibleUserId: 'user-staff' };
+  assert.deepEqual(missingAssetFieldLabels({ ...complete, name: '' }), ['Nama aset']);
+  assert.deepEqual(missingAssetFieldLabels({ ...complete, name: '   ' }), ['Nama aset']);
+  assert.deepEqual(missingAssetFieldLabels({ ...complete, category: '' }), ['Kategori']);
+  assert.deepEqual(missingAssetFieldLabels({ ...complete, category: '   ' }), ['Kategori']);
+  assert.deepEqual(missingAssetFieldLabels({ ...complete, unitId: '' }), ['Unit']);
+  assert.deepEqual(missingAssetFieldLabels({ ...complete, roomId: '' }), ['Lokasi']);
+  assert.deepEqual(missingAssetFieldLabels({ ...complete, responsibleUserId: '' }), ['Penanggung jawab']);
+});
+
+test('missingAssetFieldLabels names every missing field in contract order and none when complete', () => {
+  const complete = { name: 'Laptop 07', category: 'Elektronik', unitId: 'unit-sarpras', roomId: 'room-lab-1', responsibleUserId: 'user-staff' };
+  assert.deepEqual(missingAssetFieldLabels(complete), []);
+  const missing = missingAssetFieldLabels({ name: '', category: '', unitId: '', roomId: '', responsibleUserId: '' });
+  assert.deepEqual(missing, ['Nama aset', 'Kategori', 'Unit', 'Lokasi', 'Penanggung jawab']);
+  assert.equal(
+    `Field wajib belum diisi: ${missing.join(', ')}.`,
+    'Field wajib belum diisi: Nama aset, Kategori, Unit, Lokasi, Penanggung jawab.',
+  );
+  assert.equal(
+    `Field wajib belum diisi: ${missingAssetFieldLabels({ ...complete, category: '' }).join(', ')}.`,
+    'Field wajib belum diisi: Kategori.',
+  );
 });
 
 test('createAsset preserves 401 and 403 without a side effect on the client', async (t) => {
