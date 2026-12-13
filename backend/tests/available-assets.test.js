@@ -106,7 +106,7 @@ const eventCount = (db) => db.prepare('SELECT COUNT(*) AS total FROM audit_event
 test('GET /api/assets/available lists available assets ordered by assetNumber with the flat shape', async () => {
   await withServer(async ({ baseUrl, db }) => {
     insertAsset(db, { id: 'asset-unplaced', number: 'AST-000', roomId: null });
-    insertAsset(db, { id: 'asset-late-number', number: 'AST-900' });
+    insertAsset(db, { id: 'asset-late-number', number: 'AST-DUMMY-900' });
     const peminjam = await login(baseUrl, 'available.peminjam');
 
     const response = await search(baseUrl, peminjam, {
