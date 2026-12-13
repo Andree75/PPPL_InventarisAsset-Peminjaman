@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URLSearchParams } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/app.js';
 import { migrate } from '../src/db/migrate.js';
