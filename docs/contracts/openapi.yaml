@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.7.0
-  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, dan state machine dan mutasi status/lokasi aset US-05; sesi disimpan in-memory untuk development satu proses.
+  version: 0.8.0
+  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, state machine dan mutasi status/lokasi aset US-05, master ruangan US-06, dan pencarian aset tersedia US-07; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
@@ -204,6 +204,45 @@ paths:
         "403": { $ref: '#/components/responses/Forbidden' }
         "413": { $ref: '#/components/responses/BodyTooLarge' }
         "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+  /api/assets/available:
+    get:
+      summary: Cari aset tersedia pada rentang waktu tertentu (US-07)
+      description: >-
+        Semua peran login boleh mencari. Hasil hanya memuat aset berstatus TERSEDIA
+        tanpa peminjaman pemblokir (MENUNGGU, DISETUJUI, DISERAHKAN) yang beririsan
+        dengan rentang startAt..endAt; irisan setengah-terbuka, jadi rentang yang
+        bersentuhan persis di ujung tidak bentrok. Offset zona waktu diterima dan
+        dinormalisasi ke UTC sebelum dibandingkan. Rentang lampau diizinkan.
+        Terurut berdasarkan assetNumber; tanpa paginasi; tanpa audit.
+        Tidak ada aset tersedia dijawab 200 dengan daftar kosong.
+      parameters:
+        - name: startAt
+          in: query
+          required: true
+          description: Awal rentang, ISO 8601 date-time dengan zona (Z atau offset ±HH:MM)
+          schema: { type: string, format: date-time, maxLength: 128 }
+        - name: endAt
+          in: query
+          required: true
+          description: Akhir rentang, ISO 8601 date-time dengan zona; harus setelah startAt
+          schema: { type: string, format: date-time, maxLength: 128 }
+      responses:
+        "200":
+          description: Aset yang tersedia pada rentang tersebut, terurut berdasarkan nomor aset
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [assets]
+                properties:
+                  assets:
+                    type: array
+                    items: { $ref: '#/components/schemas/AvailableAsset' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
   /api/assets/{id}/status:
     patch:
       summary: Ubah status aset lewat transisi manual yang valid (US-05)
@@ -627,6 +666,20 @@ components:
         status: { type: string, enum: [TERSEDIA, DIPINJAM, PERBAIKAN, RUSAK] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    AvailableAsset:
+      type: object
+      additionalProperties: false
+      required: [id, assetNumber, name, category, unitId, unitName, roomId, roomName, roomLocation]
+      properties:
+        id: { type: string }
+        assetNumber: { type: string }
+        name: { type: string }
+        category: { type: string }
+        unitId: { type: string }
+        unitName: { type: string }
+        roomId: { type: [string, 'null'] }
+        roomName: { type: [string, 'null'] }
+        roomLocation: { type: [string, 'null'] }
     RoomSummary:
       type: object
       additionalProperties: false
