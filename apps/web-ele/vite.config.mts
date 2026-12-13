@@ -21,6 +21,7 @@ export default defineConfig({
       input: {
         admin: resolve(import.meta.dirname, 'admin.html'),
         assets: resolve(import.meta.dirname, 'assets.html'),
+        available: resolve(import.meta.dirname, 'available.html'),
         dashboard: resolve(import.meta.dirname, 'dashboard.html'),
         index: resolve(import.meta.dirname, 'index.html'),
         login: resolve(import.meta.dirname, 'login.html'),
