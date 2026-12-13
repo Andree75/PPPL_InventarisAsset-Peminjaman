@@ -5,6 +5,7 @@ import {
   canManageRooms,
   createRoom,
   listRooms,
+  missingRoomFieldLabels,
   setRoomActive,
   updateRoom,
   validRoom,
@@ -113,6 +114,31 @@ test('createRoom preserves the server validation message naming the missing fiel
     assert.equal(error.message, 'Field wajib belum diisi: Nama ruangan.');
     return true;
   });
+});
+
+test('missingRoomFieldLabels names exactly the one required field left empty or invalid', () => {
+  assert.deepEqual(missingRoomFieldLabels({ ...data, name: '' }), ['Nama ruangan']);
+  assert.deepEqual(missingRoomFieldLabels({ ...data, name: '   ' }), ['Nama ruangan']);
+  assert.deepEqual(missingRoomFieldLabels({ ...data, location: '' }), ['Lokasi']);
+  assert.deepEqual(missingRoomFieldLabels({ ...data, location: '   ' }), ['Lokasi']);
+  assert.deepEqual(missingRoomFieldLabels({ ...data, capacity: null }), ['Kapasitas']);
+  assert.deepEqual(missingRoomFieldLabels({ ...data, capacity: 0 }), ['Kapasitas']);
+  assert.deepEqual(missingRoomFieldLabels({ ...data, capacity: 12.5 }), ['Kapasitas']);
+  assert.deepEqual(missingRoomFieldLabels({ ...data, responsibleUserId: '' }), ['Penanggung jawab']);
+});
+
+test('missingRoomFieldLabels names every missing field in contract order and none when complete', () => {
+  assert.deepEqual(missingRoomFieldLabels(data), []);
+  const missing = missingRoomFieldLabels({ name: '', location: '', capacity: null, responsibleUserId: '' });
+  assert.deepEqual(missing, ['Nama ruangan', 'Lokasi', 'Kapasitas', 'Penanggung jawab']);
+  assert.equal(
+    `Field wajib belum diisi: ${missing.join(', ')}.`,
+    'Field wajib belum diisi: Nama ruangan, Lokasi, Kapasitas, Penanggung jawab.',
+  );
+  assert.equal(
+    `Field wajib belum diisi: ${missingRoomFieldLabels({ ...data, name: '' }).join(', ')}.`,
+    'Field wajib belum diisi: Nama ruangan.',
+  );
 });
 
 test('room writes preserve 401/403/404/500 server errors without a client side effect', async (t) => {

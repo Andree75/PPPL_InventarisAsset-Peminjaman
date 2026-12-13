@@ -19,6 +19,25 @@ export interface RoomData {
 
 export type RoomActiveFilter = '0' | '1' | 'all';
 
+// Cermin label field wajib backend (SPEC-US-06 §4, urutan kontrak):
+// form memakai daftar ini untuk menyebut field yang kurang sebelum
+// request dikirim, dengan format pesan yang sama seperti server.
+// Kapasitas kosong di form bernilai null; nilai bukan integer ≥ 1 juga
+// disebut kurang. Server tetap otoritatif bila UI dilewati; test
+// kontrak klien menjaga label dan urutannya agar tidak menyimpang.
+export function missingRoomFieldLabels(
+  data: Omit<RoomData, 'capacity'> & { capacity: null | number },
+): string[] {
+  const missing: string[] = [];
+  if (data.name.trim() === '') missing.push('Nama ruangan');
+  if (data.location.trim() === '') missing.push('Lokasi');
+  if (data.capacity === null || !Number.isInteger(data.capacity) || data.capacity < 1) {
+    missing.push('Kapasitas');
+  }
+  if (data.responsibleUserId.trim() === '') missing.push('Penanggung jawab');
+  return missing;
+}
+
 // SPEC-US-06 §3C: tulis hanya Supervisor/Staff; baca semua peran login.
 // Daftar ini hanya menentukan kontrol yang DITAMPILKAN — server tetap
 // menegakkan (peran lain dijawab 403 dan pesannya ditampilkan).

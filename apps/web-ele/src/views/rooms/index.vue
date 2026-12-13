@@ -24,6 +24,7 @@ import {
   canManageRooms,
   createRoom,
   listRooms,
+  missingRoomFieldLabels,
   setRoomActive,
   updateRoom,
   validRoom,
@@ -135,16 +136,12 @@ function responsibleLabel(room: RoomSummary): string {
   return user ? `${user.displayName} (${user.username})` : room.responsibleUserId;
 }
 
+// Tombol hanya nonaktif saat daftar penanggung jawab belum termuat atau
+// sedang menyimpan. Field wajib yang kurang tidak mematikan tombol
+// secara diam-diam; percobaan simpan menyebut fieldnya, sama seperti
+// pesan server (pola AC2 US-04).
 const canSubmit = computed(() =>
-  canManage.value
-  && usersLoaded.value
-  && !submitting.value
-  && name.value.trim().length > 0
-  && location.value.trim().length > 0
-  && capacity.value !== null
-  && Number.isInteger(capacity.value)
-  && capacity.value > 0
-  && responsibleUserId.value.length > 0,
+  canManage.value && usersLoaded.value && !submitting.value,
 );
 
 function resetForm() {
@@ -176,7 +173,22 @@ async function cancelEdit() {
 }
 
 async function submitRoom() {
-  if (!canSubmit.value || capacity.value === null) return;
+  if (!canSubmit.value) return;
+  const missing = missingRoomFieldLabels({
+    name: name.value,
+    location: location.value,
+    capacity: capacity.value,
+    responsibleUserId: responsibleUserId.value,
+  });
+  if (missing.length > 0) {
+    mutationStatus.value = '';
+    mutationError.value = '';
+    submitError.value = `Field wajib belum diisi: ${missing.join(', ')}.`;
+    await nextTick();
+    focus(submitErrorMessage.value);
+    return;
+  }
+  if (capacity.value === null) return;
   submitting.value = true;
   submitError.value = '';
   mutationStatus.value = '';
