@@ -44,6 +44,21 @@ export interface CreateAssetData {
   responsibleUserId: string;
 }
 
+// Cermin label field wajib backend (SPEC-US-04 §4, urutan kontrak):
+// form memakai daftar ini untuk menyebut field yang kurang sebelum
+// request dikirim, dengan format pesan yang sama seperti server.
+// Server tetap otoritatif bila UI dilewati; test kontrak klien menjaga
+// label dan urutannya agar tidak menyimpang dari backend.
+export function missingAssetFieldLabels(data: CreateAssetData): string[] {
+  const missing: string[] = [];
+  if (data.name.trim() === '') missing.push('Nama aset');
+  if (data.category.trim() === '') missing.push('Kategori');
+  if (data.unitId.trim() === '') missing.push('Unit');
+  if (data.roomId.trim() === '') missing.push('Lokasi');
+  if (data.responsibleUserId.trim() === '') missing.push('Penanggung jawab');
+  return missing;
+}
+
 const ASSET_STATUSES: AssetStatus[] = ['TERSEDIA', 'DIPINJAM', 'PERBAIKAN', 'RUSAK'];
 
 export const statusNames: Record<AssetStatus, string> = {
