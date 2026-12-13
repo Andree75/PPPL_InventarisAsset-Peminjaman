@@ -15,6 +15,21 @@ export interface AssetSummary {
   updatedAt: string;
 }
 
+// Bentuk hasil pencarian ketersediaan (SPEC-US-07 keputusan D): datar,
+// dengan nama unit/ruangan yang terbaca peminjam, tanpa penanggung jawab
+// dan timestamps. Ruangan boleh null untuk aset yang belum ditempatkan.
+export interface AvailableAsset {
+  id: string;
+  assetNumber: string;
+  name: string;
+  category: string;
+  unitId: string;
+  unitName: string;
+  roomId: null | string;
+  roomName: null | string;
+  roomLocation: null | string;
+}
+
 export interface ReferenceUnit {
   id: string;
   code: string;
@@ -57,6 +72,74 @@ export function missingAssetFieldLabels(data: CreateAssetData): string[] {
   if (data.roomId.trim() === '') missing.push('Lokasi');
   if (data.responsibleUserId.trim() === '') missing.push('Penanggung jawab');
   return missing;
+}
+
+export interface AvailabilityRange {
+  startAt: string;
+  endAt: string;
+}
+
+export type AvailabilityRangeValidation =
+  | { ok: true; range: AvailabilityRange }
+  | { message: string; ok: false };
+
+const LOCAL_DATE_TIME_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+
+function parseLocalDateTime(value: string): Date | null {
+  const match = LOCAL_DATE_TIME_PATTERN.exec(value.trim());
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second = '0', millisecond = '0'] = match;
+  const parsed = new Date(0);
+  parsed.setFullYear(Number(year), Number(month) - 1, Number(day));
+  parsed.setHours(
+    Number(hour),
+    Number(minute),
+    Number(second),
+    Number(millisecond.padEnd(3, '0')),
+  );
+  const isExactLocalTime =
+    parsed.getFullYear() === Number(year) &&
+    parsed.getMonth() === Number(month) - 1 &&
+    parsed.getDate() === Number(day) &&
+    parsed.getHours() === Number(hour) &&
+    parsed.getMinutes() === Number(minute) &&
+    parsed.getSeconds() === Number(second);
+  return isExactLocalTime ? parsed : null;
+}
+
+// Input datetime-local adalah waktu lokal perangkat. Helper ini menyebut
+// masalah rentang sebelum request dikirim, lalu mengonversi rentang sah ke
+// ISO UTC berzona eksplisit karena backend menolak date-time tanpa zona.
+// Server tetap otoritatif bila UI dilewati.
+export function validateAvailabilityRange(
+  startValue: string,
+  endValue: string,
+): AvailabilityRangeValidation {
+  const missing: string[] = [];
+  if (startValue.trim() === '') missing.push('waktu mulai');
+  if (endValue.trim() === '') missing.push('waktu selesai');
+  if (missing.length > 0) {
+    return {
+      message: `Rentang waktu belum lengkap: ${missing.join(' dan ')} wajib diisi.`,
+      ok: false,
+    };
+  }
+
+  const start = parseLocalDateTime(startValue);
+  const end = parseLocalDateTime(endValue);
+  if (!start && !end) {
+    return { message: 'Waktu mulai dan waktu selesai tidak valid.', ok: false };
+  }
+  if (!start) return { message: 'Waktu mulai tidak valid.', ok: false };
+  if (!end) return { message: 'Waktu selesai tidak valid.', ok: false };
+  if (end <= start) {
+    return { message: 'Waktu selesai harus setelah waktu mulai.', ok: false };
+  }
+  return {
+    ok: true,
+    range: { startAt: start.toISOString(), endAt: end.toISOString() },
+  };
 }
 
 const ASSET_STATUSES: AssetStatus[] = ['TERSEDIA', 'DIPINJAM', 'PERBAIKAN', 'RUSAK'];
@@ -110,6 +193,20 @@ export function validAsset(value: unknown): value is AssetSummary {
     && typeof value.status === 'string' && (ASSET_STATUSES as string[]).includes(value.status)
     && isDateString(value.createdAt)
     && isDateString(value.updatedAt);
+}
+
+export function validAvailableAsset(value: unknown): value is AvailableAsset {
+  if (!isRecord(value)) return false;
+  const roomFields = [value.roomId, value.roomName, value.roomLocation];
+  const roomIsNull = roomFields.every((field) => field === null);
+  const roomIsComplete = roomFields.every((field) => typeof field === 'string');
+  return typeof value.id === 'string'
+    && typeof value.assetNumber === 'string'
+    && typeof value.name === 'string'
+    && typeof value.category === 'string'
+    && typeof value.unitId === 'string'
+    && typeof value.unitName === 'string'
+    && (roomIsNull || roomIsComplete);
 }
 
 export function validReferenceUnit(value: unknown): value is ReferenceUnit {
@@ -167,4 +264,12 @@ export function listReferenceRooms() {
 
 export function listReferenceUsers() {
   return apiRequest<{ users: ReferenceUser[] }>('/reference/users');
+}
+
+export function listAvailableAssets(range: AvailabilityRange) {
+  const query = new URLSearchParams({
+    startAt: range.startAt,
+    endAt: range.endAt,
+  });
+  return apiRequest<{ assets: AvailableAsset[] }>(`/assets/available?${query}`);
 }
