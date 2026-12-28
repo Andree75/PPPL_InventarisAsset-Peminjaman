@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.9.0
-  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, state machine dan mutasi status/lokasi aset US-05, master ruangan US-06, pencarian aset tersedia US-07, dan pengajuan peminjaman US-08; sesi disimpan in-memory untuk development satu proses.
+  version: 0.10.0
+  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, state machine dan mutasi status/lokasi aset US-05, master ruangan US-06, pencarian aset tersedia US-07, pengajuan peminjaman US-08, dan persetujuan/penolakan US-09; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
@@ -623,23 +623,80 @@ paths:
                     items: { $ref: '#/components/schemas/LoanSummary' }
         "401": { $ref: '#/components/responses/AuthenticationRequired' }
         "403": { $ref: '#/components/responses/Forbidden' }
+  /api/loans/pending:
+    get:
+      summary: Antrean pengajuan menunggu keputusan penanggung jawab aset (US-09)
+      description: >-
+        Hanya SUPERVISOR_SARPRAS dan STAFF_LAPANGAN, dan hanya pengajuan MENUNGGU yang seluruh
+        asetnya menjadi tanggung jawab pemanggil. Terlama dulu, tanpa paginasi, tanpa audit.
+        Peminjam dan unit ditampilkan karena penanggung jawab membutuhkannya untuk memutuskan;
+        email dan kredensial tidak pernah disertakan.
+      responses:
+        "200":
+          description: Pengajuan menunggu keputusan pemanggil, terlama dulu
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loans]
+                properties:
+                  loans:
+                    type: array
+                    items: { $ref: '#/components/schemas/PendingLoan' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
   /api/loans/{loanId}/decision:
     post:
-      summary: Batas integrasi US-09; route belum disediakan US-02
-      description: Middleware US-02 menolak anonymous, UNIT_PEMINJAM, dan SUPER_ADMIN sebelum handler. STAFF_LAPANGAN/SUPERVISOR_SARPRAS melewati role guard tetapi pada US-02 mendapat 404 karena handler bisnis belum tersedia; US-09 menambahkan resource ownership dan handler setelah guard yang sama.
+      summary: Setujui atau tolak pengajuan, hanya penanggung jawab aset (US-09)
+      description: >-
+        Hanya SUPERVISOR_SARPRAS atau STAFF_LAPANGAN yang menjadi penanggung jawab seluruh aset
+        pada pengajuan; bukan penanggung jawab, termasuk SUPER_ADMIN dan UNIT_PEMINJAM, ditolak
+        403, anonim 401, pengajuan tidak ditemukan 404. Persetujuan mengubah pengajuan MENUNGGU
+        menjadi DISETUJUI dan aset TERSEDIA menjadi DIPINJAM dalam satu transaksi eksklusif,
+        dengan pelaku dan waktu tercatat serta event audit LOAN_APPROVE; aset yang tidak lagi
+        TERSEDIA menolak persetujuan 409 tanpa perubahan. Penolakan wajib menyertakan alasan,
+        mengubah pengajuan menjadi DITOLAK, menyimpan alasan, tidak mengubah status aset, dan
+        menulis event audit LOAN_REJECT. Pengajuan yang sudah diputuskan ditolak 409. Urutan
+        pemeriksaan 401, 403 peran, validasi, lalu 404/403 kepemilikan/409.
       parameters:
         - name: loanId
           in: path
           required: true
-          schema: { type: string }
+          schema: { type: string, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [DISETUJUI, DITOLAK] }
+                reason: { type: string, minLength: 1, maxLength: 256 }
       responses:
+        "200":
+          description: Keputusan tersimpan dan event audit tercatat
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loan]
+                properties:
+                  loan: { $ref: '#/components/schemas/LoanDecisionSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
         "401": { $ref: '#/components/responses/AuthenticationRequired' }
         "403": { $ref: '#/components/responses/Forbidden' }
-        "404":
-          description: US-02 meneruskan staff/supervisor ke 404 standar karena handler bisnis belum tersedia; US-09 dapat mendokumentasikan resource tidak ditemukan secara terpisah
-          content:
-            text/plain:
-              schema: { type: string, example: Not found }
+        "404": { $ref: '#/components/responses/LoanNotFound' }
+        "409": { $ref: '#/components/responses/LoanConflict' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
   /api/auth/login:
     post:
       summary: Login akun dummy aktif dan membuat cookie sesi
@@ -762,6 +819,42 @@ components:
         endAt: { type: string, format: date-time }
         status: { type: string, enum: [MENUNGGU, DISETUJUI, DITOLAK, DISERAHKAN, DIKEMBALIKAN, DIBATALKAN] }
         createdAt: { type: string, format: date-time }
+    LoanDecisionSummary:
+      type: object
+      additionalProperties: false
+      required: [id, assetId, purpose, startAt, endAt, status, createdAt, rejectionReason]
+      properties:
+        id: { type: string }
+        assetId: { type: string }
+        purpose: { type: string }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        status: { type: string, enum: [DISETUJUI, DITOLAK] }
+        createdAt: { type: string, format: date-time }
+        rejectionReason: { type: [string, 'null'] }
+    PendingLoan:
+      type: object
+      additionalProperties: false
+      required: [id, assetId, assetNumber, assetName, requester, unitId, unitName, purpose, startAt, endAt, status, createdAt]
+      properties:
+        id: { type: string }
+        assetId: { type: string }
+        assetNumber: { type: string }
+        assetName: { type: string }
+        requester:
+          type: object
+          additionalProperties: false
+          required: [username, displayName]
+          properties:
+            username: { type: string }
+            displayName: { type: string }
+        unitId: { type: string }
+        unitName: { type: string }
+        purpose: { type: string }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        status: { type: string, const: MENUNGGU }
+        createdAt: { type: string, format: date-time }
     RoomSummary:
       type: object
       additionalProperties: false
@@ -809,7 +902,7 @@ components:
       required: [id, action, actor, entityType, entityId, changes, createdAt]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, ASSET_STATUS_CHANGE, ASSET_LOCATION_CHANGE, USER_ROLE_UPDATE, ROOM_CREATE, ROOM_UPDATE, ROOM_DEACTIVATE, ROOM_REACTIVATE, LOAN_CREATE] }
+        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, ASSET_STATUS_CHANGE, ASSET_LOCATION_CHANGE, USER_ROLE_UPDATE, ROOM_CREATE, ROOM_UPDATE, ROOM_DEACTIVATE, ROOM_REACTIVATE, LOAN_CREATE, LOAN_APPROVE, LOAN_REJECT] }
         actor:
           type: object
           additionalProperties: false
@@ -925,6 +1018,14 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { code: NOT_FOUND, message: Aset tidak ditemukan. } }
+    LoanNotFound:
+      description: Pengajuan peminjaman tidak ditemukan
+      headers:
+        Cache-Control:
+          schema: { type: string, const: no-store }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
     LoanConflict:
       description: Aset tidak TERSEDIA, bentrok jadwal dengan peminjaman pemblokir, atau akun peminjam belum terikat unit; tanpa perubahan dan tanpa identitas pengaju lain
       content:
