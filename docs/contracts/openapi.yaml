@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: CampusAsset API
-  version: 0.8.0
-  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, state machine dan mutasi status/lokasi aset US-05, master ruangan US-06, dan pencarian aset tersedia US-07; sesi disimpan in-memory untuk development satu proses.
+  version: 0.9.0
+  description: Kontrak US-00, autentikasi US-01, otorisasi US-02, audit append-only US-03, pendaftaran aset US-04, state machine dan mutasi status/lokasi aset US-05, master ruangan US-06, pencarian aset tersedia US-07, dan pengajuan peminjaman US-08; sesi disimpan in-memory untuk development satu proses.
 paths:
   /:
     get:
@@ -553,6 +553,76 @@ paths:
                     items: { $ref: '#/components/schemas/ReferenceUser' }
         "401": { $ref: '#/components/responses/AuthenticationRequired' }
         "403": { $ref: '#/components/responses/Forbidden' }
+  /api/loans:
+    post:
+      summary: Ajukan peminjaman satu aset; bentrok ditolak otomatis (US-08)
+      description: >-
+        Hanya UNIT_PEMINJAM yang boleh mengajukan; pengaju dan unit diambil dari sesi dan data
+        akun di server, tidak pernah dari body. Satu pengajuan memuat satu aset. Pengajuan diterima
+        hanya bila aset berstatus TERSEDIA dan tidak ada peminjaman pemblokir (MENUNGGU, DISETUJUI,
+        DISERAHKAN) yang beririsan setengah-terbuka dengan rentang startAt..endAt, persis definisi
+        pencarian US-07; rentang bersentuhan di ujung tidak bentrok. Offset zona waktu diterima dan
+        dinormalisasi ke UTC. Berbeda dari pencarian, rentang lampau ditolak. Cek bentrok, insert
+        loans + loan_items, dan event audit LOAN_CREATE berjalan dalam satu transaksi eksklusif,
+        sehingga dua pengajuan paralel identik menghasilkan tepat satu berhasil. Status aset tidak
+        berubah oleh pengajuan. Urutan pemeriksaan 401, 403, validasi, lalu 404/409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [assetId, purpose, startAt, endAt]
+              properties:
+                assetId: { type: string, minLength: 1, maxLength: 128 }
+                purpose: { type: string, minLength: 1, maxLength: 256 }
+                startAt: { type: string, format: date-time, maxLength: 128 }
+                endAt: { type: string, format: date-time, maxLength: 128 }
+      responses:
+        "201":
+          description: Pengajuan tersimpan dengan status awal MENUNGGU dan event audit tercatat
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loan]
+                properties:
+                  loan: { $ref: '#/components/schemas/LoanSummary' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404": { $ref: '#/components/responses/AssetNotFound' }
+        "409": { $ref: '#/components/responses/LoanConflict' }
+        "413": { $ref: '#/components/responses/BodyTooLarge' }
+        "415": { $ref: '#/components/responses/UnsupportedMediaType' }
+  /api/loans/mine:
+    get:
+      summary: Daftar pengajuan peminjaman milik sendiri (US-08)
+      description: >-
+        Hanya UNIT_PEMINJAM; pengajuan milik pengaju lain tidak pernah muncul. Terbaru dulu,
+        tanpa paginasi, tanpa audit. Peminjaman lama multi-aset muncul satu baris per item aset;
+        pengajuan US-08 selalu satu aset.
+      responses:
+        "200":
+          description: Pengajuan milik sendiri, terbaru dulu
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loans]
+                properties:
+                  loans:
+                    type: array
+                    items: { $ref: '#/components/schemas/LoanSummary' }
+        "401": { $ref: '#/components/responses/AuthenticationRequired' }
+        "403": { $ref: '#/components/responses/Forbidden' }
   /api/loans/{loanId}/decision:
     post:
       summary: Batas integrasi US-09; route belum disediakan US-02
@@ -680,6 +750,18 @@ components:
         roomId: { type: [string, 'null'] }
         roomName: { type: [string, 'null'] }
         roomLocation: { type: [string, 'null'] }
+    LoanSummary:
+      type: object
+      additionalProperties: false
+      required: [id, assetId, purpose, startAt, endAt, status, createdAt]
+      properties:
+        id: { type: string }
+        assetId: { type: string }
+        purpose: { type: string }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        status: { type: string, enum: [MENUNGGU, DISETUJUI, DITOLAK, DISERAHKAN, DIKEMBALIKAN, DIBATALKAN] }
+        createdAt: { type: string, format: date-time }
     RoomSummary:
       type: object
       additionalProperties: false
@@ -727,7 +809,7 @@ components:
       required: [id, action, actor, entityType, entityId, changes, createdAt]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, ASSET_STATUS_CHANGE, ASSET_LOCATION_CHANGE, USER_ROLE_UPDATE, ROOM_CREATE, ROOM_UPDATE, ROOM_DEACTIVATE, ROOM_REACTIVATE] }
+        action: { type: string, enum: [ASSET_UPDATE, ASSET_CREATE, ASSET_STATUS_CHANGE, ASSET_LOCATION_CHANGE, USER_ROLE_UPDATE, ROOM_CREATE, ROOM_UPDATE, ROOM_DEACTIVATE, ROOM_REACTIVATE, LOAN_CREATE] }
         actor:
           type: object
           additionalProperties: false
@@ -737,7 +819,7 @@ components:
             role:
               type: string
               enum: [STAFF_LAPANGAN, UNIT_PEMINJAM, SUPERVISOR_SARPRAS, SUPER_ADMIN]
-        entityType: { type: string, enum: [ASSET, USER, ROOM] }
+        entityType: { type: string, enum: [ASSET, USER, ROOM, LOAN] }
         entityId: { type: string }
         changes:
           type: object
@@ -837,6 +919,18 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { code: LAST_SUPER_ADMIN, message: Minimal satu Super Admin harus tersisa. } }
+    AssetNotFound:
+      description: Aset yang diajukan tidak ditemukan; tanpa perubahan
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: NOT_FOUND, message: Aset tidak ditemukan. } }
+    LoanConflict:
+      description: Aset tidak TERSEDIA, bentrok jadwal dengan peminjaman pemblokir, atau akun peminjam belum terikat unit; tanpa perubahan dan tanpa identitas pengaju lain
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: CONFLICT, message: 'Aset AST-DUMMY-001 sudah terikat peminjaman lain pada rentang 2027-01-05T00:00:00.000Z sampai 2027-01-07T00:00:00.000Z.' } }
     TransitionNotAllowed:
       description: Transisi status/lokasi tidak diizinkan oleh state machine; tanpa perubahan
       content:

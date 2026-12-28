@@ -15,7 +15,7 @@ const notFound = (request, response) => response.status(404).type('text/plain').
 export { notFound };
 
 const ROLES = ['STAFF_LAPANGAN', 'UNIT_PEMINJAM', 'SUPERVISOR_SARPRAS', 'SUPER_ADMIN'];
-const ENTITY_TYPES = ['ASSET', 'USER', 'ROOM'];
+const ENTITY_TYPES = ['ASSET', 'USER', 'ROOM', 'LOAN'];
 // US-04: only the two operational roles may register assets or read the reference lists (SPEC §3).
 // US-05 reuses the same two roles for status/location changes (SPEC-US-05 §4, DECISION D).
 const ASSET_CREATORS = ['SUPERVISOR_SARPRAS', 'STAFF_LAPANGAN'];
@@ -1144,6 +1144,265 @@ export function availableAssetsRoute(db) {
   };
 }
 
+// US-08. Only UNIT_PEMINJAM submits a borrowing request or lists their own submissions (SPEC-US-08
+// decision B); the requester and unit always come from the server session, never from the body.
+const LOAN_FIELDS = ['assetId', 'purpose', 'startAt', 'endAt'];
+const LOAN_FIELD_LABELS = {
+  assetId: 'Aset',
+  purpose: 'Tujuan',
+  startAt: 'Waktu mulai',
+  endAt: 'Waktu selesai',
+};
+const MAX_PURPOSE_LENGTH = 256;
+
+// Public loan summary (OpenAPI LoanSummary): exactly the fields of SPEC-US-08 decision E, so a
+// submission answer and the mine list never carry another requester's identity.
+const loanSummary = (row) => ({
+  id: row.id,
+  assetId: row.asset_id,
+  purpose: row.purpose,
+  startAt: row.start_at,
+  endAt: row.end_at,
+  status: row.status,
+  createdAt: row.created_at,
+});
+
+// Thrown inside the exclusive transaction so a rejected submission (unknown asset, unavailable
+// asset, schedule conflict) rolls back and the route answers the carried status/code/message.
+class LoanRejectedError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'LoanRejectedError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// POST /api/loans. Mount behind `requireRole(denyJson, 'UNIT_PEMINJAM')`; the session checks are
+// repeated here because the contract's order is 401 -> 403 -> validation -> 404/409. One submission
+// carries exactly one asset (decision A); the conflict definition is the US-07 lock (decision C), so
+// search results and submission answers can never disagree.
+export function createLoanRoute(db) {
+  const audit = createAuditLog(db);
+  const loanBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function createLoan(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (request.user.role !== 'UNIT_PEMINJAM') return denyJson(response, 403, 'FORBIDDEN');
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      // Not parsed at all: wait until the bytes are consumed so nothing is left to send afterwards.
+      return answerAfterBody(request, response, onBody);
+    }
+    // The strict parser throws synchronously for a null/primitive body, so the call itself is guarded.
+    try {
+      loanBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    // A parser that already answered (413 is answered while reading) wins; nothing is left to send.
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      // Called from the parser callback and from 'end', so it must never answer twice.
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const body = request.body;
+      // Exact keys only: a client-supplied requester or unit is rejected, both are server-derived
+      // (decision B). Absent keys are missing fields, not a shape error, so they are named below.
+      const shapeOk = body !== null && typeof body === 'object' && !Array.isArray(body) &&
+        Object.keys(body).every((field) => LOAN_FIELDS.includes(field)) &&
+        Object.values(body).every((value) => typeof value === 'string');
+      if (!shapeOk) return invalid(response);
+
+      const text = (value) => (typeof value === 'string' ? value.trim() : '');
+      const values = {
+        assetId: text(body.assetId),
+        purpose: text(body.purpose),
+        startAt: text(body.startAt),
+        endAt: text(body.endAt),
+      };
+      // Every required field is named at once, in contract order, following the US-04 pattern.
+      const missing = LOAN_FIELDS.filter((field) => values[field] === '');
+      if (missing.length > 0) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Field wajib belum diisi: ${missing.map((field) => LOAN_FIELD_LABELS[field]).join(', ')}.`,
+          },
+        });
+      }
+      if (values.assetId.length > MAX_PARAM_LENGTH || values.purpose.length > MAX_PURPOSE_LENGTH) {
+        return invalid(response);
+      }
+
+      // Same date-time rule as the US-07 search: explicit zone required, offset normalised to UTC.
+      const start = parseDateTimeParam(values.startAt);
+      const end = parseDateTimeParam(values.endAt);
+      const invalidFields = [
+        ...(start ? [] : ['startAt']),
+        ...(end ? [] : ['endAt']),
+      ];
+      if (invalidFields.length > 0) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Field ${invalidFields.map((field) => LOAN_FIELD_LABELS[field]).join(' dan ')} tidak valid.`,
+          },
+        });
+      }
+      if (end <= start) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Field Waktu selesai harus setelah Waktu mulai.',
+          },
+        });
+      }
+      // Unlike the US-07 search, a submission is a future commitment: a past start is rejected.
+      if (start < new Date()) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Field Waktu mulai tidak boleh di masa lampau.',
+          },
+        });
+      }
+      // loans.unit_id is NOT NULL and comes from the account; an unbound borrower account cannot
+      // submit until an admin binds it to a unit, which is a conflict, not a body error.
+      if (!request.user.unit_id) {
+        return response.status(409).set('Cache-Control', 'no-store').json({
+          error: {
+            code: 'CONFLICT',
+            message: 'Akun Anda belum terikat pada unit, sehingga pengajuan peminjaman belum dapat dibuat.',
+          },
+        });
+      }
+
+      let created;
+      try {
+        created = submit(values, start.toISOString(), end.toISOString());
+      } catch (error) {
+        if (error instanceof LoanRejectedError) {
+          return response.status(error.status).set('Cache-Control', 'no-store')
+            .json({ error: { code: error.code, message: error.message } });
+        }
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+      response.set('Cache-Control', 'no-store');
+      return response.status(201).json({ loan: created });
+    }
+
+    // Conflict check, loan + item insert and the LOAN_CREATE audit event share one exclusive
+    // transaction (decision D): a parallel identical submission reads the committed state and is
+    // rejected 409, so exactly one of them succeeds (AC3). The asset status itself never changes
+    // here; only handover/return move it (US-10).
+    function submit(values, startIso, endIso) {
+      const createdAt = nowIso();
+      const loanId = randomUUID();
+      return audit.withAudit(() => {
+        const asset = db.prepare('SELECT id, asset_number, status FROM assets WHERE id = ?').get(values.assetId);
+        if (!asset) throw new LoanRejectedError(404, 'NOT_FOUND', 'Aset tidak ditemukan.');
+        if (asset.status !== 'TERSEDIA') {
+          throw new LoanRejectedError(
+            409,
+            'CONFLICT',
+            `Aset ${asset.asset_number} tidak tersedia untuk dipinjam karena statusnya ${asset.status}.`,
+          );
+        }
+        // Half-open overlap, exactly the US-07 definition: touching at an endpoint is no conflict,
+        // and only MENUNGGU/DISETUJUI/DISERAHKAN loans block. The message names the asset and the
+        // requested range, never the other requester.
+        const conflict = db.prepare(
+          `SELECT 1 AS found FROM loan_items li
+             JOIN loans l ON l.id = li.loan_id
+            WHERE li.asset_id = ?
+              AND l.status IN (${BLOCKING_LOAN_STATUSES.map(() => '?').join(', ')})
+              AND l.start_at < ?
+              AND ? < l.end_at
+            LIMIT 1`,
+        ).get(asset.id, ...BLOCKING_LOAN_STATUSES, endIso, startIso);
+        if (conflict) {
+          throw new LoanRejectedError(
+            409,
+            'CONFLICT',
+            `Aset ${asset.asset_number} sudah terikat peminjaman lain pada rentang ${startIso} sampai ${endIso}.`,
+          );
+        }
+        db.prepare(
+          `INSERT INTO loans
+             (id, requester_user_id, unit_id, approver_user_id, purpose, start_at, end_at, status,
+              rejection_reason, handed_over_at, handed_over_by_user_id, returned_at, returned_by_user_id,
+              return_condition, is_late, created_at, updated_at)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, 'MENUNGGU', NULL, NULL, NULL, NULL, NULL, NULL, 0, ?, ?)`,
+        ).run(
+          loanId, request.user.id, request.user.unit_id, values.purpose,
+          startIso, endIso, createdAt, createdAt,
+        );
+        db.prepare('INSERT INTO loan_items (loan_id, asset_id) VALUES (?, ?)').run(loanId, asset.id);
+        audit.append({
+          action: 'LOAN_CREATE',
+          actor: request.user,
+          entityType: 'LOAN',
+          entityId: loanId,
+          changes: {
+            assetId: { before: null, after: asset.id },
+            purpose: { before: null, after: values.purpose },
+            startAt: { before: null, after: startIso },
+            endAt: { before: null, after: endIso },
+            status: { before: null, after: 'MENUNGGU' },
+          },
+          createdAt,
+        });
+        return loanSummary({
+          id: loanId,
+          asset_id: asset.id,
+          purpose: values.purpose,
+          start_at: startIso,
+          end_at: endIso,
+          status: 'MENUNGGU',
+          created_at: createdAt,
+        });
+      }, { exclusive: true });
+    }
+  };
+}
+
+// GET /api/loans/mine. Mount behind `requireRole(denyJson, 'UNIT_PEMINJAM')`; the session checks are
+// repeated here so the route answers 401/403 in the contract order on its own. Newest first, own
+// submissions only; a legacy multi-asset loan appears once per asset item, US-08 loans carry one.
+export function listMyLoansRoute(db) {
+  return function listMyLoans(request, response) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (request.user.role !== 'UNIT_PEMINJAM') return denyJson(response, 403, 'FORBIDDEN');
+    const rows = db.prepare(
+      `SELECT l.id, li.asset_id, l.purpose, l.start_at, l.end_at, l.status, l.created_at
+         FROM loans l
+         JOIN loan_items li ON li.loan_id = l.id
+        WHERE l.requester_user_id = ?
+        ORDER BY l.created_at DESC, l.id DESC, li.asset_id`,
+    ).all(request.user.id);
+    response.set('Cache-Control', 'no-store');
+    return response.json({ loans: rows.map(loanSummary) });
+  };
+}
+
 // Body errors from the bounded JSON parser: oversize 413, malformed 400. Answers before the generic 500 so a bad
 // body is never reported as a server fault. A function, not an arrow: Express only treats 4-argument ones as
 // error handlers.
@@ -1227,6 +1486,12 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
   // US-07. GET search is any logged-in role (SPEC-US-07 decision C); only GET is mounted on this
   // path, so every other method falls through to the standard 404.
   app.get('/api/assets/available', requireAuthentication(), availableAssetsRoute(db));
+
+  // US-08. POST submits one borrowing request and GET lists the borrower's own submissions; both are
+  // UNIT_PEMINJAM only (SPEC-US-08 decision B). Only the mounted methods exist on these paths, so
+  // every other method falls through to the standard 404. The decision stub below stays untouched.
+  app.post('/api/loans', requireRole(denyJson, 'UNIT_PEMINJAM'), createLoanRoute(db));
+  app.get('/api/loans/mine', requireRole(denyJson, 'UNIT_PEMINJAM'), listMyLoansRoute(db));
 
   // Decision 404 keeps the standard status/body but must not be cached (SPEC §3).
   app.post(

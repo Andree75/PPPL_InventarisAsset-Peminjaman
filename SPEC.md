@@ -1,210 +1,112 @@
-# SPEC — US-04 Pendaftaran aset baru dengan nomor unik
+# SPEC — US-08 Ajukan peminjaman; bentrok ditolak otomatis
 
-Acuan: [`prd.md`](prd.md) FR-01/UC-01, issue #17, backlog US-04.
-Keputusan owner: scope = **pendaftaran aset + nomor unik + audit create**;
-state machine penuh tetap #13, halaman riwayat aset tetap #18, peminjaman
-tetap #07–#10. Stack tetap Node 24 + Express 5 + `node:sqlite` + Vue/Vben
-(`apps/web-ele`). Pola kerja mengikuti Sprint 1 yang terkunci
-(`Pola-Kerja-Sprint-Terkunci.md`). Kontrak dikunci 8 Des 2026; keempat
-keputusan (A–D) disetujui pengguna sesuai usulan.
+Acuan: [`prd.md`](prd.md) FR-04/UC-03, issue #20, backlog US-08 (8 poin,
+Sprint 3). Kontrak dikunci pengguna 28 Des 2026: keputusan A–D sesuai
+usulan, UI pada keputusan E **ditunda** atas keputusan pengguna, jadi
+story ini backend saja. Definisi bentrok memakai kunci US-07 keputusan A
+dan state machine aset US-05. Stack tetap Node 24 + Express 5 +
+`node:sqlite`. Pola kerja mengikuti pola Sprint yang terkunci
+(`Pola-Kerja-Sprint-Terkunci.md`).
 
 ## 1. Scope
 
-IN: migrasi `003_audit_asset_create.sql` (aksi `ASSET_CREATE`); `POST
-/api/assets` (nomor auto-generated, status awal `TERSEDIA`, audit atomik);
-tiga endpoint referensi read-only untuk dropdown form (`GET
-/api/reference/units`, `/rooms`, `/users`); UI halaman registrasi aset
-Vue (`/assets.html`) + tautan dari dashboard; test; docs; security review;
-QA.
+IN: migrasi `006_audit_loan_create.sql` (aksi `LOAN_CREATE`, entity
+`LOAN`); `POST /api/loans` (satu pengajuan satu aset, penolakan otomatis
+bila bentrok, jaminan tepat satu berhasil pada permintaan paralel);
+`GET /api/loans/mine` (pengajuan milik sendiri); test; OpenAPI v0.9.0;
+docs; security review; QA.
 
-OUT: endpoint PATCH/DELETE aset / state machine (#13), halaman riwayat aset
-(#18), CRUD master data (unit/ruangan/pengguna), peminjaman (#07–#10),
-endpoint apa pun untuk ubah/hapus log audit.
+OUT: UI pengajuan (ditunda atas keputusan pengguna 28 Des 2026);
+persetujuan/penolakan US-09 (stub decision tidak disentuh); serah
+terima/pengembalian US-10; pembatalan pengajuan oleh peminjam (belum ada
+story-nya, status `DIBATALKAN` tidak ditulis di sini); peminjaman
+ruangan US-13; perubahan status aset (pengajuan tidak mengubah status
+aset).
 
-## 2. Skema dan nomor unik
+## 2. Keputusan terkunci
 
-### 2.1 Tabel `assets` — sudah ada (migrasi 001, tanpa perubahan)
+### A — Satu pengajuan, satu aset
 
-```sql
-assets (
-  id TEXT PRIMARY KEY,
-  asset_number TEXT NOT NULL UNIQUE,   -- nomor unik, server-generated
-  name TEXT NOT NULL,
-  category TEXT NOT NULL,
-  unit_id TEXT NOT NULL REFERENCES units (id),
-  room_id TEXT REFERENCES rooms (id),  -- nullable di skema, WAJIB diisi saat pendaftaran (FR-01)
-  responsible_user_id TEXT NOT NULL REFERENCES users (id),
-  status TEXT NOT NULL CHECK (status IN ('TERSEDIA','DIPINJAM','PERBAIKAN','RUSAK')),
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-)
-```
+Body memuat satu `assetId`. Skema mendukung banyak aset per peminjaman
+lewat `loan_items`, tetapi AC issue #20 berbicara tunggal dan persetujuan
+US-09 per penanggung jawab aset menjadi rumit bila satu pengajuan memuat
+aset dari beberapa penanggung jawab. `loan_items` tetap ditulis satu
+baris, jadi multi-aset kelak tidak butuh migrasi.
 
-### 2.2 Format nomor aset
+### B — Siapa mengajukan, field apa
 
-Format: `AST-` + nomor urut 3 digit zero-padded (`AST-001`, `AST-002`, …,
-`AST-1000` bila melewati 999). Nomor urut = suffix numerik terbesar di
-antara `asset_number` yang cocok pola `^AST-(\d+)$`, ditambah 1; baris
-seed `AST-DUMMY-001` s.d. `AST-DUMMY-006` tidak cocok pola dan diabaikan
-sehingga aset pertama yang dibuat mendapat `AST-001`.
+- Hanya `UNIT_PEMINJAM` yang boleh mengajukan dan melihat daftar milik
+  sendiri; peran lain `403`, anonim `401`. `requester_user_id` diambil
+  dari sesi server dan `unit_id` dari data akun pengguna di server
+  (`users.unit_id`, terverifikasi ada di migrasi 001 dan terisi untuk
+  akun peminjam seed), tidak pernah dari body. Akun peminjam yang belum
+  terikat unit ditolak `409 CONFLICT` karena `loans.unit_id` NOT NULL.
+- Field wajib: `assetId`, `purpose` (tidak boleh kosong, maks 256
+  karakter), `startAt`, `endAt` ISO 8601 date-time dengan zona eksplisit
+  (`Z` atau offset `±HH:MM`), dinormalisasi ke UTC, mengikuti aturan
+  US-07. Field yang hilang/kosong dijawab `400` dengan pesan menyebut
+  semua field yang kurang, pola US-04.
+- Berbeda dari pencarian US-07: rentang lampau **ditolak** (`startAt`
+  sebelum waktu server → `400` menyebut field), karena pengajuan adalah
+  komitmen ke depan. `endAt <= startAt` → `400` menyebut field.
+- Tanpa batas durasi maksimum (tidak dituntut PRD/issue). Body JSON
+  maks 16 KiB, kunci di luar empat field wajib ditolak.
 
-Penurunan nomor + INSERT aset + append audit berjalan dalam **satu
-transaksi `withAudit` yang sama, satu blok sinkron** (pelajaran SEC-30:
-tidak ada interleave antar request dalam satu proses `node:sqlite`).
-`UNIQUE(asset_number)` adalah backstop; bila `SQLITE_CONSTRAINT` tetap
-terjadi (defensif), derivasi diulang sekali dalam transaksi baru; bila
-masih gagal → `500` generik tanpa perubahan.
+### C — Definisi bentrok memakai kunci US-07
 
-### 2.3 Aksi audit `ASSET_CREATE`
+Pengajuan diterima bila dan hanya bila aset berstatus `TERSEDIA` dan
+tidak ada peminjaman pemblokir (`MENUNGGU`, `DISETUJUI`, `DISERAHKAN`)
+yang memuat aset itu dengan irisan setengah-terbuka
+`loan.start_at < endAt AND startAt < loan.end_at`. Persis definisi
+keputusan A US-07, supaya hasil pencarian dan hasil pengajuan tidak
+pernah bertentangan. Rentang bersentuhan di ujung tidak bentrok.
+Peminjaman `DITOLAK`/`DIBATALKAN`/`DIKEMBALIKAN` tidak menghalangi.
+Aset tidak ditemukan → `404 NOT_FOUND`. Aset ada tetapi tidak `TERSEDIA`
+atau bentrok jadwal → `409 CONFLICT` dengan pesan menyebut nomor aset
+dan rentang yang diminta, tanpa membocorkan identitas pengaju lain.
 
-`audit_events.action` saat ini hanya `ASSET_UPDATE` / `USER_ROLE_UPDATE`
-(migrasi 002 + `ACTIONS` di `audit.js`). Pendaftaran aset adalah
-**pembuatan**, bukan update — memakai `ASSET_UPDATE` akan memalsukan
-semantik audit. Maka migrasi `003_audit_asset_create.sql` membangun ulang
-tabel audit dengan CHECK yang diperluas:
+### D — Konkurensi AC3: cek dan tulis dalam satu transaksi eksklusif
 
-```sql
--- 003: rebuild audit_events (SQLite tidak bisa ALTER CHECK)
-CREATE TABLE audit_events_new (
-  id TEXT PRIMARY KEY NOT NULL,
-  action TEXT NOT NULL CHECK (action IN ('ASSET_UPDATE', 'ASSET_CREATE', 'USER_ROLE_UPDATE')),
-  actor_user_id TEXT NOT NULL REFERENCES users (id),
-  actor_username TEXT NOT NULL,
-  actor_role TEXT NOT NULL,
-  entity_type TEXT NOT NULL CHECK (entity_type IN ('ASSET', 'USER')),
-  entity_id TEXT NOT NULL,
-  changes TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-INSERT INTO audit_events_new SELECT * FROM audit_events;
-DROP TABLE audit_events;  -- ikut menghapus 3 trigger append-only
-ALTER TABLE audit_events_new RENAME TO audit_events;
-CREATE INDEX idx_audit_events_entity ON audit_events (entity_type, entity_id);
--- + buat ulang ketiga trigger BEFORE UPDATE / BEFORE DELETE / BEFORE INSERT WHEN EXISTS (salinan 002)
-```
+Cek bentrok, insert `loans` + `loan_items`, dan append audit berjalan
+dalam satu transaksi tulis eksklusif (`BEGIN IMMEDIATE` lewat
+`withAudit(work, { exclusive: true })` di `audit.js`, driver
+`node:sqlite` sinkron) sehingga permintaan paralel kedua membaca keadaan
+sesudah permintaan pertama ter-commit dan ditolak `409`. Test membuktikan
+AC3 secara aktual: dua pengajuan paralel identik menghasilkan tepat satu
+`201`, satu `409`, dan tepat satu baris pemblokir di DB.
 
-Seluruh rebuild dalam satu transaksi migrasi (`migrate.js`); state
-"tabel tanpa trigger yang ter-commit" mustahil. `ACTIONS` di `audit.js`
-dan enum `AuditEvent.action` di OpenAPI diperluas dengan `ASSET_CREATE`.
-Event create: `entityType ASSET`, `entityId` = id aset, `changes` berisi
-semua field dengan `before: null` (kontrak `audit.js`: tiap change wajib
-punya `before`/`after`; `null` JSON dipertahankan), `createdAt` satu nilai
-yang sama dengan `assets.created_at`/`updated_at`.
+### E — Endpoint, respons, audit (tanpa UI)
 
-## 3. Peran yang boleh mendaftarkan
+- `POST /api/loans` → `201 {"loan":{id, assetId, purpose, startAt,
+  endAt, status:"MENUNGGU", createdAt}}`. Id dibuat server (UUID, pola
+  aset). `Cache-Control: no-store`; urutan pemeriksaan `401` → `403` →
+  validasi → `404`/`409`; envelope error `{error:{code,message}}`.
+- `GET /api/loans/mine` untuk peminjam melihat pengajuannya sendiri
+  (terbaru dulu), tanpa data pengaju lain. Peminjaman lama multi-aset
+  muncul satu baris per item aset; pengajuan US-08 selalu satu aset.
+- Audit: pengajuan menulis event `LOAN_CREATE` entity `LOAN` mengikuti
+  pola US-04–US-06. Constraint aksi/entity audit diperluas lewat migrasi
+  `006_audit_loan_create.sql` (rebuild tabel, tiga trigger append-only
+  dibuat ulang), disebut eksplisit di PR.
+- UI ditunda atas keputusan pengguna; tidak ada halaman/tombol baru di
+  story ini. Validator audit di frontend perlu mengenal `LOAN_CREATE`
+  sebelum halaman audit menampilkan event ini (follow-up T-802).
 
-PRD memakai label peran **"Petugas Inventaris"** (UC-01) yang tidak ada di
-enum peran database (`STAFF_LAPANGAN`, `UNIT_PEMINJAM`,
-`SUPERVISOR_SARPRAS`, `SUPER_ADMIN`). FR-01 berkata "Supervisor dapat
-mendaftarkan", user story berkata "Supervisor / Staff Sarpras".
+## 3. Acceptance criteria terukur
 
-**Keputusan terkunci:** yang boleh `POST /api/assets` (dan memakai
-endpoint referensi) adalah `SUPERVISOR_SARPRAS` + `STAFF_LAPANGAN` —
-pasangan peran operasional yang sama seperti route keputusan peminjaman
-US-02. `UNIT_PEMINJAM` dan `SUPER_ADMIN` → `403 FORBIDDEN`; anonim →
-`401`. Peran diambil dari sesi server (`resolveSession`), tidak pernah
-dari body/header/query.
-
-## 4. Kontrak API
-
-Semua respons route baru `Cache-Control: no-store`; error memakai
-envelope `{error:{code,message}}`. Urutan pemeriksaan: `401` → `403` →
-validasi body. Body JSON ≤16 KiB, selain JSON `415`, rusak `400` (pola
-auth/US-03 yang sama). Satu `createdAt` per request dipakai untuk baris
-aset dan event auditnya.
-
-### POST /api/assets — hanya SUPERVISOR_SARPRAS / STAFF_LAPANGAN
-
-Body tepat `{"name","category","unitId","roomId","responsibleUserId"}` —
-`additionalProperties: false`; field `assetNumber` dari klien → `400`
-(nomor dibuat server); field ekstra/tipe salah → `400 VALIDATION_ERROR`.
-
-Field wajib: **nama, kategori, lokasi, unit, penanggung jawab** — lokasi
-(`roomId`) wajib mengikuti FR-01 walau kolom DB nullable (nullable
-dipertahankan untuk state belakangan, mis. perbaikan); nama wajib
-mengikuti `NOT NULL` di skema walau UC-01 tidak menyebutnya.
-
-- Batas: `name` string 1–128, `category` string 1–64 (setelah trim,
-  kosong = tidak diisi); `unitId`/`roomId`/`responsibleUserId` string
-  1–128.
-- Field wajib kosong → `400 VALIDATION_ERROR` dengan pesan yang menyebut
-  **semua** field yang kurang, contoh:
-  `{"error":{"code":"VALIDATION_ERROR","message":"Field wajib belum diisi: Nama aset, Kategori."}}`
-  Label: `name` → "Nama aset", `category` → "Kategori", `unitId` →
-  "Unit", `roomId` → "Lokasi", `responsibleUserId` → "Penanggung jawab".
-- Referensi tidak ditemukan → `400 VALIDATION_ERROR` dengan pesan yang
-  menyebut fieldnya: "Unit tidak ditemukan." / "Lokasi tidak ditemukan." /
-  "Penanggung jawab tidak ditemukan atau tidak aktif." Penanggung jawab
-  harus akun aktif (`is_active = 1`); unit dan lokasi harus ada (lokasi
-  aktif — `is_active = 1`).
-- Sukses → `201 {"asset": AssetSummary}`; transaksi menulis baris aset
-  (`status` = `TERSEDIA`) + event `ASSET_CREATE`; kegagalan audit → `500`
-  generik, aset tidak tersimpan (rollback terbukti).
-
-`AssetSummary`: `id`, `assetNumber`, `name`, `category`, `unitId`,
-`roomId`, `responsibleUserId`, `status`, `createdAt`, `updatedAt`.
-
-### Endpoint referensi read-only
-
-Form butuh dropdown unit, lokasi, dan penanggung jawab. Endpoint yang
-ada (`GET /api/admin/users`) hanya untuk SUPER_ADMIN, dan tidak ada
-endpoint baca unit/ruangan. **Keputusan terkunci:** tambahkan tiga
-endpoint GET read-only, peran yang sama dengan create (§3),
-`Cache-Control: no-store`, urut deterministik:
-
-- `GET /api/reference/units` → `{"units":[{"id","code","name"}]}`, urut `code`.
-- `GET /api/reference/rooms` → `{"rooms":[{"id","code","name","location"}]}`, hanya `is_active = 1`, urut `code`.
-- `GET /api/reference/users` → `{"users":[{"id","username","displayName","role","unitId"}]}`, hanya `is_active = 1`, urut `username`; **tanpa** email/hash/token.
-
-## 5. UI (Vue, `apps/web-ele`)
-
-Halaman baru, tanpa redesign:
-
-1. Route `/assets.html` di layout basic (`views/assets/index.vue`,
-   judul "Daftarkan aset"); dashboard: panel "Segera tersedia" untuk
-   non-admin diganti tautan "Daftarkan aset" yang hanya tampil untuk
-   `STAFF_LAPANGAN`/`SUPERVISOR_SARPRAS` (server tetap menegakkan).
-2. Form: Nama aset (teks), Kategori (teks), Lokasi (select ruangan),
-   Unit (select unit), Penanggung jawab (select pengguna); petunjuk
-   "Nomor aset dibuat otomatis oleh sistem". Submit disabled saat
-   loading; sukses menampilkan nomor yang dibuat + status Tersedia +
-   tombol "Daftarkan aset lain"; error `400/403/500` ditampilkan dengan
-   pesan server via live region; `401` redirect login (pola existing).
-3. Dropdown dimuat dari endpoint referensi (§4); loading/error/retry/
-   empty mengikuti pola daftar akun. Tidak menyimpan data form/referensi
-   di localStorage/URL; render teks biasa (tanpa innerHTML).
-
-## 6. Acceptance criteria terukur
-
-1. `POST /api/assets` dengan field lengkap → `201`, `assetNumber`
-   unik berformat `AST-NNN`, `status TERSEDIA`, dan tepat satu event
-   `ASSET_CREATE` berisi pelaku, waktu, dan semua field
-   (`before: null` → `after: <nilai>`); `createdAt` event sama dengan
-   `created_at`/`updated_at` aset; kegagalan audit membatalkan
-   penyimpanan (rollback terbukti, aset tidak ada, event tidak
-   bertambah).
-2. Field wajib kosong → `400` dengan pesan yang menyebut field yang
-   kurang; referensi tak dikenal/tidak aktif → `400` dengan pesan yang
-   menyebut fieldnya; `assetNumber` dari klien / field ekstra / tipe
-   salah → `400`; non-JSON → `415`; body >16 KiB → `400`/`413`
-   (pola existing).
-3. Nomor unik terjaga: pembuatan berurutan menghasilkan nomor berbeda
-   dan naik; INSERT langsung dengan `asset_number` yang sudah ada
-   ditolak `UNIQUE`; tidak ada jalur API yang menerima nomor dari
-   klien (AC3 issue dibaca sebagai jaminan ini — lihat §2.2).
-4. Matriks peran: anon `401`, `UNIT_PEMINJAM` `403`, `SUPER_ADMIN`
-   `403`, `STAFF_LAPANGAN`/`SUPERVISOR_SARPRAS` `201`; klaim peran di
-   body/header/query tidak menaikkan akses; tanpa side effect pada
-   penolakan.
-5. `pnpm test`, `pnpm run test:frontend`, `pnpm run lint`, `pnpm build`
-   lulus; test foundation disesuaikan untuk 3 migrasi; OpenAPI v0.5.0
-   cocok dengan implementasi.
-6. Security review + QA independen memetakan tiga AC issue #17 ke bukti
-   aktual; tanpa high/critical terbuka.
-
-## 7. Batas operasional
-
-Reset development (`db:reset`) tetap menghapus seluruh file DB termasuk
-audit — operasi developer di luar aplikasi. Proteksi append-only berlaku
-pada lapisan aplikasi/SQL, bukan terhadap akses file langsung. Sesi tetap
-in-memory satu proses. Migrasi 003 tidak mengubah baris audit yang ada
-(data disalin utuh; trigger dibuat ulang — T-404 memverifikasi).
+1. AC1: aset `TERSEDIA` tanpa bentrok → `201`, status awal `MENUNGGU`,
+   status aset tidak berubah, muncul di `GET /api/loans/mine` pengaju
+   dan tidak di milik orang lain, event `LOAN_CREATE` tercatat.
+2. AC2: aset dengan peminjaman `MENUNGGU`/`DISETUJUI`/`DISERAHKAN`
+   beririsan (termasuk irisan sebagian) → `409`; peminjaman
+   `DITOLAK`/`DIBATALKAN`/`DIKEMBALIKAN` tidak menghalangi; rentang
+   bersentuhan di ujung diterima; offset `+07:00` setara bentuk `Z`-nya.
+3. AC3: dua pengajuan paralel identik → tepat satu `201`, satu `409`,
+   satu baris pemblokir di DB, satu event audit.
+4. Validasi dan peran: anonim `401`; bukan `UNIT_PEMINJAM` `403`;
+   field hilang/tujuan kosong/rentang lampau/`endAt <= startAt` → `400`
+   menyebut field; aset tidak ada `404`; aset tidak `TERSEDIA` `409`;
+   akun tanpa unit `409`.
+5. Gate: `pnpm test`, `pnpm run test:frontend`, lint, build lulus;
+   security review + QA memetakan tiga AC issue #20 ke bukti aktual,
+   tanpa high/critical terbuka.

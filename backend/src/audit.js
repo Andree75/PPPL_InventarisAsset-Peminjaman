@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 // Append-only audit log (SPEC §2–§3). Callers run `withAudit` so the data change and its audit row share one
 // transaction: either both commit or neither does, and a failed audit insert rolls the data change back.
 
-export const ACTIONS = ['ASSET_UPDATE', 'ASSET_CREATE', 'ASSET_STATUS_CHANGE', 'ASSET_LOCATION_CHANGE', 'USER_ROLE_UPDATE', 'ROOM_CREATE', 'ROOM_UPDATE', 'ROOM_DEACTIVATE', 'ROOM_REACTIVATE'];
-export const ENTITY_TYPES = ['ASSET', 'USER', 'ROOM'];
+export const ACTIONS = ['ASSET_UPDATE', 'ASSET_CREATE', 'ASSET_STATUS_CHANGE', 'ASSET_LOCATION_CHANGE', 'USER_ROLE_UPDATE', 'ROOM_CREATE', 'ROOM_UPDATE', 'ROOM_DEACTIVATE', 'ROOM_REACTIVATE', 'LOAN_CREATE'];
+export const ENTITY_TYPES = ['ASSET', 'USER', 'ROOM', 'LOAN'];
 
 // One timestamp per request, used for both `created_at` and the `updated_at` the caller writes.
 export const nowIso = () => new Date().toISOString();
@@ -70,8 +70,10 @@ export function createAuditLog(db) {
    * Runs `work` (data change + append) in one transaction. Any throw rolls back. A failed audit insert becomes
    * `AuditFailedError` so the route answers 500: there is no commit of data without its log.
    */
-  function withAudit(work) {
-    db.exec('BEGIN');
+  // `exclusive` takes the write lock up front (BEGIN IMMEDIATE) for check-then-insert work such as
+  // the US-08 conflict check, so a parallel writer reads the committed state instead of racing it.
+  function withAudit(work, { exclusive = false } = {}) {
+    db.exec(exclusive ? 'BEGIN IMMEDIATE' : 'BEGIN');
     try {
       const result = work();
       db.exec('COMMIT');
