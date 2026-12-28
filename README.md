@@ -2,7 +2,7 @@
 
 CampusAsset adalah aplikasi web untuk mengelola siklus hidup aset kampus—registrasi, penempatan, mutasi, peminjaman, pemeliharaan, hingga penghapusan—dengan jejak audit lengkap dan akses berbasis peran. Aplikasi ini menyatukan data aset dengan aturan status yang tegas, peminjaman bebas bentrok, dan riwayat mutasi yang dapat ditelusuri.
 
-Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, halaman admin dengan kontrol ubah peran dan audit log baca-saja, pendaftaran aset bernomor unik, ubah status dan lokasi aset lewat state machine, master ruangan, akun dummy, serta pengelolaan data simulasi.
+Proyek ini merupakan studi kasus pendidikan untuk mata kuliah PPPL sekaligus implementasi resmi UISI yang dikembangkan secara berkelanjutan. Panduan ini menjelaskan cara menjalankan aplikasi, menggunakan login, dashboard berbasis peran, halaman admin dengan kontrol ubah peran dan audit log baca-saja, pendaftaran aset bernomor unik, ubah status dan lokasi aset lewat state machine, master ruangan, pencarian aset tersedia, pengajuan peminjaman lewat API, akun dummy, serta pengelolaan data simulasi.
 
 > **Simulasi pendidikan:** seluruh akun dan data bersifat fiktif serta tidak menggunakan data pengguna nyata. Peran dan alur dalam aplikasi merupakan simulasi, bukan representasi struktur atau SOP UISI.
 
@@ -70,10 +70,11 @@ Buka **http://localhost:3000**. Server langsung mengarahkan Anda: tanpa sesi akt
 | Dashboard | `http://localhost:3000/dashboard.html` | Profil akun dan fitur yang tersedia untuk peran Anda |
 | Pendaftaran aset | `http://localhost:3000/assets.html` | Form pendaftaran aset baru; hanya Staf Lapangan dan Supervisor Sarpras, dibuka lewat kartu **Pendaftaran aset** di dashboard; aset yang baru didaftar bisa diubah status/lokasinya di halaman yang sama |
 | Master ruangan | `http://localhost:3000/rooms.html` | Daftar, pencarian, dan filter ruangan untuk semua peran yang sudah login; tambah/ubah/nonaktifkan ruangan hanya Staf Lapangan dan Supervisor Sarpras, dibuka lewat kartu **Master ruangan** di dashboard |
+| Aset tersedia | `http://localhost:3000/available.html` | Cari aset yang tersedia pada rentang waktu tertentu; semua peran yang sudah login, dibuka lewat kartu **Aset tersedia** di dashboard |
 | Halaman admin | `http://localhost:3000/admin.html` | Daftar akun, ubah peran, dan audit log baca-saja; hanya untuk Super Admin |
 | Health check | `http://localhost:3000/api/health` | Status aplikasi dan database |
 
-Setelah login berhasil, dashboard menampilkan nama dan peran akun. Baris **Unit** hanya muncul untuk akun yang memiliki unit—`admin.dummy` tidak memiliki unit sehingga baris itu disembunyikan. Semua peran yang sudah login melihat kartu **Master ruangan** untuk membuka daftar ruangan. Super Admin juga melihat panel **Kelola akun** berisi tautan ke halaman admin; Staf Lapangan dan Supervisor Sarpras juga melihat kartu **Pendaftaran aset** berisi tautan ke halaman registrasi aset. Unit Peminjam dapat melihat dan mencari ruangan, sedangkan fitur peminjamannya tersedia pada story berikutnya. Gunakan tombol **Keluar** untuk mengakhiri sesi dan kembali ke halaman login.
+Setelah login berhasil, dashboard menampilkan nama dan peran akun. Baris **Unit** hanya muncul untuk akun yang memiliki unit—`admin.dummy` tidak memiliki unit sehingga baris itu disembunyikan. Semua peran yang sudah login melihat kartu **Master ruangan** untuk membuka daftar ruangan. Super Admin juga melihat panel **Kelola akun** berisi tautan ke halaman admin; Staf Lapangan dan Supervisor Sarpras juga melihat kartu **Pendaftaran aset** berisi tautan ke halaman registrasi aset. Unit Peminjam dapat melihat dan mencari ruangan, mencari aset tersedia pada rentang waktu tertentu, dan mengajukan peminjaman lewat API (halaman pengajuan belum ada; lihat *Mencoba pengajuan peminjaman*). Gunakan tombol **Keluar** untuk mengakhiri sesi dan kembali ke halaman login.
 
 ## Akun dummy
 
@@ -102,6 +103,8 @@ Otorisasi diperiksa di server pada setiap request memakai peran akun dari databa
 | Pendaftaran aset dan `POST /api/assets` | ❌ | ✅ | ✅ | ❌ |
 | Lihat dan cari master ruangan (`GET /api/rooms`, `GET /api/rooms/:id`) | ✅ | ✅ | ✅ | ✅ |
 | Tambah, ubah, nonaktifkan, dan aktifkan kembali ruangan (`POST /api/rooms`, `PATCH /api/rooms/:id`) | ❌ | ✅ | ✅ | ❌ |
+| Cari aset tersedia pada rentang waktu (`GET /api/assets/available`) | ✅ | ✅ | ✅ | ✅ |
+| Ajukan peminjaman dan lihat pengajuan sendiri (`POST /api/loans`, `GET /api/loans/mine`) | ✅ | ❌ | ❌ | ❌ |
 | Halaman admin, daftar akun, ubah peran, dan audit log | ❌ | ❌ | ❌ | ✅ |
 
 **Halaman admin** menampilkan username, nama, peran, unit, dan status aktif seluruh akun. Datanya diambil setelah halaman terbuka; HTML awal tidak memuat daftar akun maupun kredensial. Super Admin dapat mengubah peran akun lain lewat pilihan peran per baris, dan membaca **Audit log** di bagian bawah halaman. Audit log bersifat baca-saja: tidak ada tombol untuk mengubah atau menghapusnya, dan server tidak menyediakan rute untuk itu. Pada tahap ini belum ada tambah/hapus akun maupun penonaktifan akun lewat aplikasi.
@@ -114,7 +117,9 @@ Otorisasi diperiksa di server pada setiap request memakai peran akun dari databa
 
 **Master ruangan** dapat dilihat dan dicari oleh semua peran yang sudah login, tetapi hanya Staf Lapangan dan Supervisor Sarpras yang boleh menambah, mengubah, menonaktifkan, atau mengaktifkan kembali ruangan (Unit Peminjam dan Super Admin ditolak `403` untuk penulisan). Setiap ruangan memiliki nama, lokasi, kapasitas bilangan bulat minimal 1, dan penanggung jawab; `id` berbentuk `room-<slug-nama>` dan kode unik berbentuk `R-NN` dibuat oleh server, bukan diisi klien. Daftar dapat dicari dengan kata kunci pada nama, lokasi, atau kode dan difilter aktif/nonaktif. Ruangan tidak dihapus: ruangan yang dinonaktifkan tetap terlihat pada daftar master bila filter nonaktif/semua dipilih, tetapi tidak muncul sebagai pilihan lokasi aset baru dan tidak dapat dipilih untuk pendaftaran atau pemindahan lokasi aset. Penonaktifan tetap diizinkan bila ruangan masih berisi aset; aset tersebut tidak dipindah otomatis. Penambahan, perubahan, penonaktifan, dan pengaktifan kembali masing-masing tercatat di audit log sebagai `ROOM_CREATE`, `ROOM_UPDATE`, `ROOM_DEACTIVATE`, dan `ROOM_REACTIVATE`, bersama pelaku, waktu, dan nilai sebelum–sesudah dalam transaksi yang sama dengan perubahannya.
 
-Keputusan peminjaman belum berfungsi pada tahap ini (menunggu US-09). Matriks rute lengkap, kode status, dan catatan keamanan ada di [`docs/architecture.md`](docs/architecture.md).
+**Pengajuan peminjaman** hanya boleh oleh Unit Peminjam (peran lain ditolak `403`, tanpa sesi `401`) dan saat ini tersedia lewat API `POST /api/loans`; halaman pengajuan belum ada. Satu pengajuan memuat satu aset (`assetId`), tujuan (`purpose`, maks 256 karakter), dan rentang `startAt`–`endAt` ISO 8601 berzona eksplisit. Pengaju dan unit diambil dari sesi/data akun di server, tidak pernah dari body. Rentang lampau ditolak `400`. Pengajuan diterima hanya bila aset berstatus `Tersedia` dan tidak ada peminjaman pemblokir (`MENUNGGU`, `DISETUJUI`, `DISERAHKAN`) yang beririsan; rentang yang bersentuhan persis di ujung tidak bentrok, sedangkan bentrok atau aset tidak tersedia dijawab `409` tanpa membocorkan identitas pengaju lain. Pengajuan yang diterima berstatus awal `MENUNGGU`, tidak mengubah status aset, dan tercatat di audit log sebagai `LOAN_CREATE`. Peminjam melihat pengajuannya sendiri lewat `GET /api/loans/mine` (terbaru dulu). Cek bentrok dan penulisan berjalan dalam satu transaksi eksklusif, sehingga dua pengajuan paralel untuk aset dan rentang yang sama menghasilkan tepat satu yang berhasil.
+
+Keputusan peminjaman (setujui/tolak) belum berfungsi pada tahap ini (menunggu US-09), begitu juga serah terima dan pengembalian (US-10). Matriks rute lengkap, kode status, dan catatan keamanan ada di [`docs/architecture.md`](docs/architecture.md).
 
 ### Mencoba akses admin
 
@@ -163,20 +168,35 @@ Audit log tidak dapat diubah atau dihapus dari aplikasi. Reset database developm
 6. Masuk sebagai `admin.dummy`, buka halaman admin, lalu filter audit log memakai **Jenis entitas** `ROOM`. Entri `ROOM_CREATE`, `ROOM_UPDATE`, `ROOM_DEACTIVATE`, dan `ROOM_REACTIVATE` tampil beserta pelaku dan nilai sebelum–sesudah.
 7. Masuk sebagai `peminjam.dummy`. Daftar dan pencarian ruangan dapat dibuka, tetapi kontrol tambah/ubah/nonaktifkan tidak tersedia dan penulisan ke API dijawab `403`.
 
+### Mencoba pengajuan peminjaman (API)
+
+Halaman pengajuan belum ada, jadi langkah ini memakai API langsung. Langkah smoke lengkapnya ada di [`docs/architecture.md`](docs/architecture.md) §6 dan **belum dijalankan**; hasil aktualnya menunggu verifikasi pengguna.
+
+1. Masuk sebagai `peminjam.dummy` (password `CampusAsset!2026`), lalu cari aset bebas lewat kartu **Aset tersedia** atau `GET /api/assets/available` dengan rentang waktu ke depan.
+2. Ajukan peminjaman aset tersebut lewat `POST /api/loans` dengan `assetId`, `purpose`, `startAt`, dan `endAt` di masa depan. Server menjawab `201` dengan status `MENUNGGU`.
+3. Ajukan lagi aset yang sama pada rentang beririsan. Server menjawab `409` karena bentrok; rentang yang bersentuhan persis di ujung rentang pertama diterima.
+4. Periksa `GET /api/loans/mine`. Pengajuan tampil di daftar milik sendiri, terbaru dulu.
+5. Masuk sebagai `admin.dummy` dan periksa audit log dengan filter entitas `LOAN` lewat API. Entri `LOAN_CREATE` tampil beserta pelaku dan nilai pengajuan. Validator audit di frontend belum mengenal aksi ini, jadi tampilan audit log di halaman admin untuk event tersebut adalah follow-up tersendiri.
+6. Coba mengajukan sebagai `staff.dummy` atau `admin.dummy`. Server menjawab `403`; tanpa sesi dijawab `401`.
+
 ### Batas tahap saat ini
 
-- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, halaman admin (daftar akun, ubah peran, audit log baca-saja), fondasi audit log, **pendaftaran aset** (form + nomor unik + audit `ASSET_CREATE`), **ubah status/lokasi aset** (state machine + audit `ASSET_STATUS_CHANGE` / `ASSET_LOCATION_CHANGE`), dan **master ruangan** (daftar/cari/filter, tambah/ubah, nonaktif/aktif kembali, audit `ROOM_*`). Peminjaman aset/ruangan, persetujuan, pemeliharaan, dan halaman riwayat aset belum ada; aplikasi ini belum siap produksi.
+- **Bukan seluruh fitur PRD.** Yang tersedia baru login, dashboard, halaman admin (daftar akun, ubah peran, audit log baca-saja), fondasi audit log, **pendaftaran aset** (form + nomor unik + audit `ASSET_CREATE`), **ubah status/lokasi aset** (state machine + audit `ASSET_STATUS_CHANGE` / `ASSET_LOCATION_CHANGE`), **master ruangan** (daftar/cari/filter, tambah/ubah, nonaktif/aktif kembali, audit `ROOM_*`), **pencarian aset tersedia** pada rentang waktu, dan **pengajuan peminjaman lewat API** (status awal `MENUNGGU`, bentrok ditolak `409`, audit `LOAN_CREATE`). Halaman pengajuan, persetujuan/penolakan (US-09), serah terima/pengembalian (US-10), peminjaman ruangan, pemeliharaan, dan halaman riwayat aset belum ada; aplikasi ini belum siap produksi.
 - **Halaman admin belum lengkap.** Tidak ada tambah/hapus akun maupun penonaktifan akun lewat aplikasi. Audit log hanya bisa dibaca, bukan diubah atau dihapus.
 - **Reset menghapus audit.** `pnpm run db:reset` (atau reset di Docker) mengosongkan database development termasuk seluruh audit log. Itu operasi developer, bukan fitur aplikasi.
 - **Peran bukan kepemilikan.** Staf Lapangan dan Supervisor Sarpras belum boleh memutuskan peminjaman apa pun; batas itu baru ditegakkan di US-09.
-- **Tampilan Vue/Vben aktif.** Login memakai referensi thumbnail Figma dua panel; dashboard dan admin memakai fondasi Vue Vben Admin v5.5.9. Pendaftaran aset sudah aktif; fitur peminjaman tetap belum diaktifkan.
+- **Tampilan Vue/Vben aktif.** Login memakai referensi thumbnail Figma dua panel; dashboard dan admin memakai fondasi Vue Vben Admin v5.5.9. Pendaftaran aset, master ruangan, dan pencarian aset tersedia sudah aktif; pengajuan peminjaman baru tersedia lewat API, halamannya belum ada.
 - **Satu proses saja.** Sesi dan penghitung login disimpan di memori proses, sehingga semua sesi berakhir saat server/container dimulai ulang dan tidak dibagi antar-instance. Deployment produksi membutuhkan session store bersama dan HTTPS.
 
 ## Memverifikasi instalasi
 
+Gate resmi setiap pull request adalah **GitHub Actions quality gate** (`.github/workflows/quality-gate.yml`), yang berjalan otomatis pada push ke `main`, setiap pull request, dan pemicu manual (`workflow_dispatch`). Isinya backend test, frontend test, lint, dan build frontend. Merge hanya sesudah check **Test, lint, and build** hijau; gate manual lewat Docker tidak lagi wajib.
+
+Perintah yang sama tetap bisa dijalankan lokal dari checkout:
+
 ```bash
-pnpm run test:frontend # 33 test kontrak klien API/auth/admin/aset/status-lokasi/ruangan
-pnpm test            # 130 test backend
+pnpm run test:frontend # 42 test kontrak klien API/auth/admin/aset/status-lokasi/ruangan/ketersediaan
+pnpm test            # 149 test backend
 pnpm run lint
 pnpm build
 docker compose config
@@ -186,14 +206,14 @@ Test memakai database sementara sehingga tidak menyentuh data developer. Untuk s
 
 ## Arsitektur singkat
 
-CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; halaman registrasi aset adalah route Vue `/assets.html` di layout basic yang dibuka lewat kartu Pendaftaran aset di dashboard, dan halaman master ruangan adalah route Vue `/rooms.html` yang dibuka lewat kartu Master ruangan; URL existing tetap dipertahankan. Perubahan data penting—perubahan peran akun, pendaftaran aset baru, perubahan status dan lokasi aset, serta perubahan master ruangan—dicatat ke tabel `audit_events` yang append-only dalam transaksi yang sama dengan perubahannya. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
+CampusAsset adalah **monolit Node.js**: satu proses Express 5 melayani API dan hasil build Vue 3 + Vue Vben Admin 5.5.9, dengan database SQLite satu file lewat `node:sqlite`. Frontend dibundel Vite sebagai multi-page `login.html`, `dashboard.html`, dan `admin.html`; halaman registrasi aset adalah route Vue `/assets.html` di layout basic yang dibuka lewat kartu Pendaftaran aset di dashboard, halaman master ruangan adalah route Vue `/rooms.html` yang dibuka lewat kartu Master ruangan, dan pencarian aset tersedia adalah route Vue `/available.html`; pengajuan peminjaman tersedia lewat API `POST /api/loans` dan `GET /api/loans/mine` tanpa halaman. URL existing tetap dipertahankan. Perubahan data penting—perubahan peran akun, pendaftaran aset baru, perubahan status dan lokasi aset, perubahan master ruangan, serta pengajuan peminjaman—dicatat ke tabel `audit_events` yang append-only dalam transaksi yang sama dengan perubahannya. Tidak ada database server, worker, atau cache eksternal; sesi dan penghitung login disimpan di memori proses.
 
 ```
 apps/web-ele/           sumber aplikasi Vue, router, views, store, entry HTML
 packages/ internal/     fondasi Vue Vben Admin v5.5.9 (MIT)
 backend/src/            server.js · app.js · config.js · audit.js · transitions.js · auth/ · db/
 scripts/build-frontend.js  memisahkan output publik dan private
-frontend/dist/pages/    login · dashboard · aset · ruangan publik (static root)
+frontend/dist/pages/    login · dashboard · aset · ruangan · ketersediaan publik (static root)
 frontend/dist/private/  admin.html (hanya lewat route Super Admin)
 ```
 
