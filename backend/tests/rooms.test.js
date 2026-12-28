@@ -164,12 +164,12 @@ test('the audit service accepts the ROOM actions and still rejects unknown actio
     () => audit.append({
       action: 'ROOM_CREATE',
       actor,
-      entityType: 'LOAN',
+      entityType: 'BUILDING', // LOAN became a valid entity in US-08 (migration 006)
       entityId: 'room-lab-1',
       changes: { name: { before: null, after: 'Ruang Dummy Lab 1' } },
       createdAt: nowIso(),
     }),
-    /unknown entity type LOAN/,
+    /unknown entity type BUILDING/,
   );
   // The CHECK constraint itself refuses an unknown action and an unknown entity type.
   assert.throws(
@@ -182,7 +182,7 @@ test('the audit service accepts the ROOM actions and still rejects unknown actio
   assert.throws(
     () => db.prepare(
       `INSERT INTO audit_events (id, action, actor_user_id, actor_username, actor_role, entity_type, entity_id, changes, created_at)
-       VALUES ('evt-y', 'ROOM_CREATE', 'user-staff', 'staff.dummy', 'STAFF_LAPANGAN', 'LOAN', 'room-lab-1', '{}', '2026-11-01T00:00:00.000Z')`,
+       VALUES ('evt-y', 'ROOM_CREATE', 'user-staff', 'staff.dummy', 'STAFF_LAPANGAN', 'BUILDING', 'room-lab-1', '{}', '2026-11-01T00:00:00.000Z')`,
     ).run(),
     /CHECK constraint failed/,
   );
