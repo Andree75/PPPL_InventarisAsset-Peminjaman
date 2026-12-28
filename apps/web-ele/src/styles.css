@@ -25,6 +25,11 @@
 .field label { display: block; margin-bottom: 6px; color: #60636a; font-size: 13px; }
 .field input { width: 100%; min-height: 42px; padding: 9px 12px; border: 1px solid #b7bbc3; border-radius: 6px; background: #fff; }
 .field input::placeholder { color: #9a9da4; font-size: 12px; }
+.password-field { position: relative; }
+.password-field input { padding-right: 46px; }
+.login-card .password-toggle { position: absolute; top: 50%; right: 4px; display: grid; place-items: center; width: 38px; min-height: 38px; padding: 0; border: 0; border-radius: 6px; color: #60636a; background: transparent; transform: translateY(-50%); }
+.login-card .password-toggle:hover { color: var(--campus-primary); background: #f6dad3; }
+.login-card .password-toggle:focus-visible { outline: 2px solid var(--campus-primary); outline-offset: 2px; }
 .login-card button { width: 100%; min-height: 40px; padding: 8px 18px; border: 1px solid var(--campus-primary); border-radius: 6px; color: #fff; background: var(--campus-primary); font: inherit; font-weight: 600; cursor: pointer; }
 .login-card button:hover { background: #8e1d0f; }
 .login-card button:disabled { opacity: .65; cursor: wait; }
