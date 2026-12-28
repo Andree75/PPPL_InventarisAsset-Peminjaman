@@ -30,6 +30,7 @@ const greeting = computed(() => `Selamat datang, ${authStore.user?.displayName}.
 const canRegisterAsset = computed(() =>
   authStore.user?.role === 'STAFF_LAPANGAN' || authStore.user?.role === 'SUPERVISOR_SARPRAS',
 );
+const isBorrower = computed(() => authStore.user?.role === 'UNIT_PEMINJAM');
 const summary = ref<{ active: number; admins: number; inactive: number; total: number }>();
 const auditCount = ref(0);
 const summaryLoading = ref(false);
@@ -165,6 +166,11 @@ watch(() => authStore.isAdmin, (isAdmin) => {
           <h2 id="available-feature-heading" class="visually-hidden">Cari aset tersedia</h2>
           <p class="mb-4 text-sm text-muted-foreground">Lihat aset yang tersedia pada rentang waktu yang Anda butuhkan.</p>
           <ElButton type="primary" @click="open('/available.html')">Cari aset tersedia</ElButton>
+        </AnalysisChartCard>
+<AnalysisChartCard v-if="isBorrower" id="loan-feature" role="region" title="Peminjaman aset" aria-labelledby="loan-feature-heading">
+          <h2 id="loan-feature-heading" class="visually-hidden">Peminjaman aset</h2>
+          <p class="mb-4 text-sm text-muted-foreground">Ajukan peminjaman dari hasil pencarian aset tersedia dan lihat status pengajuan Anda.</p>
+          <ElButton type="primary" @click="open('/available.html')">Ajukan peminjaman</ElButton>
         </AnalysisChartCard>
         <AnalysisChartCard v-if="canRegisterAsset" id="asset-feature" role="region" title="Pendaftaran aset" aria-labelledby="asset-feature-heading">
           <h2 id="asset-feature-heading" class="visually-hidden">Pendaftaran aset</h2>

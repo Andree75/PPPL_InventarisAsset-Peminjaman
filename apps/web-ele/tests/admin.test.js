@@ -92,3 +92,9 @@ test('apiRequest preserves plain-text server errors from role updates', async (t
   }
 });
 
+
+test('validAuditEvent accepts LOAN_CREATE events from loan submission (US-08)', () => {
+  assert.equal(validAuditEvent({ ...event, action: 'LOAN_CREATE', entityType: 'LOAN', entityId: 'loan-uuid-1', changes: { status: { before: null, after: 'MENUNGGU' } } }), true);
+  assert.equal(validAuditEvent({ ...event, action: 'LOAN_DELETE', entityType: 'LOAN' }), false);
+  assert.equal(validAuditEvent({ ...event, action: 'LOAN_CREATE', entityType: 'BUILDING' }), false);
+});
