@@ -172,6 +172,11 @@ watch(() => authStore.isAdmin, (isAdmin) => {
           <p class="mb-4 text-sm text-muted-foreground">Ajukan peminjaman dari hasil pencarian aset tersedia dan lihat status pengajuan Anda.</p>
           <ElButton type="primary" @click="open('/available.html')">Ajukan peminjaman</ElButton>
         </AnalysisChartCard>
+        <AnalysisChartCard v-if="canRegisterAsset" id="approval-feature" role="region" title="Antrean persetujuan" aria-labelledby="approval-feature-heading">
+          <h2 id="approval-feature-heading" class="visually-hidden">Antrean persetujuan</h2>
+          <p class="mb-4 text-sm text-muted-foreground">Setujui atau tolak pengajuan peminjaman atas aset yang menjadi tanggung jawab Anda.</p>
+          <ElButton type="primary" @click="open('/approvals.html')">Lihat antrean persetujuan</ElButton>
+        </AnalysisChartCard>
         <AnalysisChartCard v-if="canRegisterAsset" id="asset-feature" role="region" title="Pendaftaran aset" aria-labelledby="asset-feature-heading">
           <h2 id="asset-feature-heading" class="visually-hidden">Pendaftaran aset</h2>
           <p class="mb-4 text-sm text-muted-foreground">Daftarkan aset baru dengan nomor unik, kategori, lokasi, unit, dan penanggung jawab.</p>
@@ -181,3 +186,4 @@ watch(() => authStore.isAdmin, (isAdmin) => {
     </div>
   </div>
 </template>
+

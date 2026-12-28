@@ -13,8 +13,10 @@ const routes: RouteRecordRaw[] = [
       { path: 'assets.html', component: () => import('#/views/assets/index.vue'), meta: { title: 'Daftarkan aset' } },
       { path: 'rooms.html', component: () => import('#/views/rooms/index.vue'), meta: { title: 'Master ruangan' } },
       { path: 'available.html', component: () => import('#/views/available/index.vue'), meta: { title: 'Cari aset tersedia' } },
+      { path: 'approvals.html', component: () => import('#/views/approvals/index.vue'), meta: { title: 'Antrean persetujuan' } },
     ],
   },
 ];
 
 export { routes };
+

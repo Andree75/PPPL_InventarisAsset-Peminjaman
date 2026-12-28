@@ -98,3 +98,10 @@ test('validAuditEvent accepts LOAN_CREATE events from loan submission (US-08)', 
   assert.equal(validAuditEvent({ ...event, action: 'LOAN_DELETE', entityType: 'LOAN' }), false);
   assert.equal(validAuditEvent({ ...event, action: 'LOAN_CREATE', entityType: 'BUILDING' }), false);
 });
+
+
+test('validAuditEvent accepts LOAN_APPROVE and LOAN_REJECT events from loan decisions (US-09)', () => {
+  assert.equal(validAuditEvent({ ...event, action: 'LOAN_APPROVE', entityType: 'LOAN', entityId: 'loan-uuid-2', changes: { status: { before: 'MENUNGGU', after: 'DISETUJUI' } } }), true);
+  assert.equal(validAuditEvent({ ...event, action: 'LOAN_REJECT', entityType: 'LOAN', entityId: 'loan-uuid-2', changes: { status: { before: 'MENUNGGU', after: 'DITOLAK' }, rejectionReason: { before: null, after: 'Aset dipakai kegiatan lain.' } } }), true);
+  assert.equal(validAuditEvent({ ...event, action: 'LOAN_APPROVE', entityType: 'ASSET' }), true);
+});

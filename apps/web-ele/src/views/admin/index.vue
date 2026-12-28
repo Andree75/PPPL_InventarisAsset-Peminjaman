@@ -57,7 +57,9 @@ const actionNames: Record<AuditEvent['action'], string> = {
   ASSET_LOCATION_CHANGE: 'Perubahan lokasi aset',
   ASSET_STATUS_CHANGE: 'Perubahan status aset',
   ASSET_UPDATE: 'Perubahan aset',
+  LOAN_APPROVE: 'Persetujuan peminjaman',
   LOAN_CREATE: 'Pengajuan peminjaman',
+  LOAN_REJECT: 'Penolakan peminjaman',
   ROOM_CREATE: 'Penambahan ruangan',
   ROOM_DEACTIVATE: 'Penonaktifan ruangan',
   ROOM_REACTIVATE: 'Pengaktifan kembali ruangan',
@@ -328,4 +330,5 @@ onMounted(() => {
     </ElCard>
   </div>
 </template>
+
 
