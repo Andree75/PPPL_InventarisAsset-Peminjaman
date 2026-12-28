@@ -390,18 +390,21 @@ test('POST /api/loans/:loanId/decision guards anonymous and the two excluded rol
   });
 });
 
-test('POST /api/loans/:loanId/decision lets staff and supervisor through to the standard 404', async () => {
+test('POST /api/loans/:loanId/decision lets only the responsible officer decide (US-09)', async () => {
   await withServer(async ({ baseUrl }) => {
-    for (const username of ['staff.dummy', 'supervisor.dummy']) {
-      const response = await decide(baseUrl, await login(baseUrl, username));
-      // The guard passed; US-09 has no handler yet, so the standard 404 answers without loan data.
-      assert.equal(response.status, 404, username);
-      // A protected response must not be cached even when it is the "not implemented yet" 404.
-      assert.equal(response.headers.get('cache-control'), 'no-store');
-      const body = await response.text();
-      assert.equal(body, 'Not found');
-      assert.doesNotMatch(body, SECRET_PATTERN);
-    }
+    // The seed pending loan's asset belongs to staff.dummy; supervisor.dummy passes the role
+    // guard but is not the responsible officer, so the decision is refused 403 (AC3).
+    const refused = await decide(baseUrl, await login(baseUrl, 'supervisor.dummy'));
+    assert.equal(refused.status, 403);
+    assert.equal(refused.headers.get('cache-control'), 'no-store');
+    assert.doesNotMatch(await refused.text(), SECRET_PATTERN);
+
+    const approved = await decide(baseUrl, await login(baseUrl, 'staff.dummy'));
+    assert.equal(approved.status, 200);
+    assert.equal(approved.headers.get('cache-control'), 'no-store');
+    const { loan } = await approved.json();
+    assert.equal(loan.id, 'loan-dummy-pending');
+    assert.equal(loan.status, 'DISETUJUI');
   });
 });
 

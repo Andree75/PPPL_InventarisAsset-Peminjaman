@@ -10,7 +10,7 @@ import { ASSET_STATUSES, canTransition } from './transitions.js';
 
 const defaultPagesDir = join(dirname(fileURLToPath(import.meta.url)), '../../frontend/dist/pages');
 
-// Shared 404 body, also used by the not-yet-implemented decision route (T-201).
+// Shared 404 body for undefined routes.
 const notFound = (request, response) => response.status(404).type('text/plain').send('Not found');
 export { notFound };
 
@@ -1312,7 +1312,7 @@ export function createLoanRoute(db) {
     // Conflict check, loan + item insert and the LOAN_CREATE audit event share one exclusive
     // transaction (decision D): a parallel identical submission reads the committed state and is
     // rejected 409, so exactly one of them succeeds (AC3). The asset status itself never changes
-    // here; only handover/return move it (US-10).
+    // here; approval moves it to DIPINJAM (US-09).
     function submit(values, startIso, endIso) {
       const createdAt = nowIso();
       const loanId = randomUUID();
@@ -1403,6 +1403,227 @@ export function listMyLoansRoute(db) {
   };
 }
 
+// US-09. Only the asset's responsible officer (SUPERVISOR_SARPRAS or STAFF_LAPANGAN who is
+// assets.responsible_user_id for every asset on the loan) may decide it (decision A); the role
+// guard alone is not enough, ownership is checked against the loan's assets in the transaction.
+const DECISION_FIELDS = ['decision', 'reason'];
+const DECISIONS = ['DISETUJUI', 'DITOLAK'];
+const MAX_REASON_LENGTH = 256;
+const DECIDERS = ['SUPERVISOR_SARPRAS', 'STAFF_LAPANGAN'];
+
+// Decision answer (OpenAPI LoanDecisionSummary): the loan summary plus the stored rejection
+// reason, so the decider sees exactly what was recorded; no requester identity is echoed back.
+const loanDecisionSummary = (row) => ({
+  ...loanSummary(row),
+  rejectionReason: row.rejection_reason ?? null,
+});
+
+// POST /api/loans/:loanId/decision. Mount behind requireRole(denyJson, ...DECIDERS); the session
+// checks are repeated here so the route answers 401/403 in the contract order on its own. A loan
+// that exists but belongs to another officer's asset answers 403 (decision A names that refusal);
+// an unknown loanId answers the JSON 404, so the two are distinguishable only to staff/supervisor.
+export function decideLoanRoute(db) {
+  const audit = createAuditLog(db);
+  const decisionBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+
+  return function decideLoan(request, response, next) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (!DECIDERS.includes(request.user.role)) return denyJson(response, 403, 'FORBIDDEN');
+
+    let bodySettled = false;
+    let bodyError = null;
+    if (unsupportedType(request)) {
+      return answerAfterBody(request, response, onBody);
+    }
+    try {
+      decisionBody(request, response, (error) => {
+        bodyError = error;
+        bodySettled = true;
+        onBody();
+      });
+    } catch (error) {
+      bodyError = error;
+      bodySettled = true;
+      onBody();
+    }
+    if (!bodySettled && !response.headersSent && !response.writableEnded) answerAfterBody(request, response, onBody);
+    return undefined;
+
+    function onBody() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      if (bodyError) return next(bodyError);
+      if (unsupportedType(request)) return denyJson(response, 415, 'UNSUPPORTED_MEDIA_TYPE');
+      return apply();
+    }
+
+    function apply() {
+      if (response.headersSent || response.writableEnded) return undefined;
+      const body = request.body;
+      // Exact keys only, string values only: a client-supplied approver or status is rejected,
+      // both are server-derived from the session and the decision.
+      const shapeOk = body !== null && typeof body === 'object' && !Array.isArray(body) &&
+        Object.keys(body).every((field) => DECISION_FIELDS.includes(field)) &&
+        Object.values(body).every((value) => typeof value === 'string');
+      if (!shapeOk) return invalid(response);
+
+      const decision = body.decision?.trim() ?? '';
+      const reason = body.reason?.trim() ?? '';
+      if (decision === '') {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: { code: 'VALIDATION_ERROR', message: 'Field wajib belum diisi: Keputusan.' },
+        });
+      }
+      if (!DECISIONS.includes(decision)) {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: { code: 'VALIDATION_ERROR', message: 'Field Keputusan tidak valid.' },
+        });
+      }
+      // AC2: a rejection without a reason cannot be saved; an approval carries no reason, so a
+      // reason sent with DISETUJUI is a body error instead of being silently stored or dropped.
+      if (decision === 'DITOLAK' && reason === '') {
+        return response.status(400).set('Cache-Control', 'no-store').json({
+          error: { code: 'VALIDATION_ERROR', message: 'Field wajib belum diisi: Alasan penolakan.' },
+        });
+      }
+      if (decision === 'DISETUJUI' && reason !== '') return invalid(response);
+      if (reason.length > MAX_REASON_LENGTH) return invalid(response);
+
+      const loanId = request.params.loanId;
+      if (typeof loanId !== 'string' || loanId.length > MAX_PARAM_LENGTH) {
+        return response.status(404).set('Cache-Control', 'no-store')
+          .json({ error: { code: 'NOT_FOUND', message: 'Pengajuan peminjaman tidak ditemukan.' } });
+      }
+
+      let decided;
+      try {
+        decided = decide(loanId, decision, reason);
+      } catch (error) {
+        if (error instanceof LoanRejectedError) {
+          return response.status(error.status).set('Cache-Control', 'no-store')
+            .json({ error: { code: error.code, message: error.message } });
+        }
+        response.set('Cache-Control', 'no-store');
+        return response.status(500).type('text/plain').send('Internal server error');
+      }
+      response.set('Cache-Control', 'no-store');
+      return response.status(200).json({ loan: decided });
+    }
+
+    // Ownership, state checks, the loan + asset status change and the audit event share one
+    // exclusive transaction (decisions B/E): a parallel decision reads the committed state and
+    // is refused 409, and a failed audit insert rolls both status changes back.
+    function decide(loanId, decision, reason) {
+      const decidedAt = nowIso();
+      return audit.withAudit(() => {
+        const loan = db.prepare('SELECT * FROM loans WHERE id = ?').get(loanId);
+        if (!loan) throw new LoanRejectedError(404, 'NOT_FOUND', 'Pengajuan peminjaman tidak ditemukan.');
+        const assets = db.prepare(
+          `SELECT a.id, a.asset_number, a.status, a.responsible_user_id
+             FROM loan_items li JOIN assets a ON a.id = li.asset_id
+            WHERE li.loan_id = ? ORDER BY a.asset_number`,
+        ).all(loanId);
+        // AC3: another officer's asset is never decided here, whatever the loan state is.
+        if (assets.length === 0 || assets.some((asset) => asset.responsible_user_id !== request.user.id)) {
+          throw new LoanRejectedError(403, 'FORBIDDEN', 'Anda bukan penanggung jawab aset pada pengajuan ini.');
+        }
+        if (loan.status !== 'MENUNGGU') {
+          throw new LoanRejectedError(
+            409, 'CONFLICT',
+            `Pengajuan ini sudah diputuskan dengan status ${loan.status} dan tidak dapat diputuskan ulang.`,
+          );
+        }
+        if (decision === 'DISETUJUI') {
+          // AC1 moves the asset to DIPINJAM at approval; an asset that left TERSEDIA meanwhile
+          // (repair, damage, another approval) refuses the decision without changing anything.
+          const unavailable = assets.find((asset) => asset.status !== 'TERSEDIA');
+          if (unavailable) {
+            throw new LoanRejectedError(
+              409, 'CONFLICT',
+              `Aset ${unavailable.asset_number} tidak dapat disetujui karena statusnya ${unavailable.status}.`,
+            );
+          }
+        }
+        db.prepare(
+          `UPDATE loans
+              SET status = ?, approver_user_id = ?, rejection_reason = ?, updated_at = ?
+            WHERE id = ?`,
+        ).run(decision, request.user.id, decision === 'DITOLAK' ? reason : null, decidedAt, loanId);
+        if (decision === 'DISETUJUI') {
+          const moveAsset = db.prepare(
+            "UPDATE assets SET status = 'DIPINJAM', updated_at = ? WHERE id = ?",
+          );
+          for (const asset of assets) moveAsset.run(decidedAt, asset.id);
+        }
+        audit.append({
+          action: decision === 'DISETUJUI' ? 'LOAN_APPROVE' : 'LOAN_REJECT',
+          actor: request.user,
+          entityType: 'LOAN',
+          entityId: loanId,
+          changes: {
+            status: { before: loan.status, after: decision },
+            approverUserId: { before: loan.approver_user_id, after: request.user.id },
+            ...(decision === 'DISETUJUI'
+              ? { assetStatus: { before: 'TERSEDIA', after: 'DIPINJAM' } }
+              : { rejectionReason: { before: loan.rejection_reason, after: reason } }),
+          },
+          createdAt: decidedAt,
+        });
+        const row = db.prepare(
+          `SELECT l.id, li.asset_id, l.purpose, l.start_at, l.end_at, l.status, l.created_at,
+                  l.rejection_reason
+             FROM loans l JOIN loan_items li ON li.loan_id = l.id
+            WHERE l.id = ? ORDER BY li.asset_id LIMIT 1`,
+        ).get(loanId);
+        return loanDecisionSummary(row);
+      }, { exclusive: true });
+    }
+  };
+}
+
+// GET /api/loans/pending. Mount behind requireRole(denyJson, ...DECIDERS); the queue holds only
+// MENUNGGU loans whose every asset is the caller's responsibility, oldest first so the longest
+// waiting request is decided first. Requester and unit are shown because the decider needs them;
+// no email or credential ever leaves the server.
+export function listPendingLoansRoute(db) {
+  return function listPendingLoans(request, response) {
+    if (!request.user) return denyJson(response, 401, 'AUTHENTICATION_REQUIRED');
+    if (!DECIDERS.includes(request.user.role)) return denyJson(response, 403, 'FORBIDDEN');
+    const rows = db.prepare(
+      `SELECT l.id, li.asset_id, a.asset_number, a.name AS asset_name,
+              u.username AS requester_username, u.display_name AS requester_display_name,
+              l.unit_id, un.name AS unit_name, l.purpose, l.start_at, l.end_at, l.status, l.created_at
+         FROM loans l
+         JOIN loan_items li ON li.loan_id = l.id
+         JOIN assets a ON a.id = li.asset_id
+         JOIN users u ON u.id = l.requester_user_id
+         JOIN units un ON un.id = l.unit_id
+        WHERE l.status = 'MENUNGGU'
+          AND NOT EXISTS (
+            SELECT 1 FROM loan_items li2 JOIN assets a2 ON a2.id = li2.asset_id
+             WHERE li2.loan_id = l.id AND a2.responsible_user_id <> ?
+          )
+        ORDER BY l.created_at ASC, l.id ASC, a.asset_number`,
+    ).all(request.user.id);
+    response.set('Cache-Control', 'no-store');
+    return response.json({
+      loans: rows.map((row) => ({
+        id: row.id,
+        assetId: row.asset_id,
+        assetNumber: row.asset_number,
+        assetName: row.asset_name,
+        requester: { username: row.requester_username, displayName: row.requester_display_name },
+        unitId: row.unit_id,
+        unitName: row.unit_name,
+        purpose: row.purpose,
+        startAt: row.start_at,
+        endAt: row.end_at,
+        status: row.status,
+        createdAt: row.created_at,
+      })),
+    });
+  };
+}
+
 // Body errors from the bounded JSON parser: oversize 413, malformed 400. Answers before the generic 500 so a bad
 // body is never reported as a server fault. A function, not an arrow: Express only treats 4-argument ones as
 // error handlers.
@@ -1489,19 +1710,15 @@ export function createApp(db, { pagesDir = defaultPagesDir, nodeEnv = process.en
 
   // US-08. POST submits one borrowing request and GET lists the borrower's own submissions; both are
   // UNIT_PEMINJAM only (SPEC-US-08 decision B). Only the mounted methods exist on these paths, so
-  // every other method falls through to the standard 404. The decision stub below stays untouched.
+  // every other method falls through to the standard 404.
   app.post('/api/loans', requireRole(denyJson, 'UNIT_PEMINJAM'), createLoanRoute(db));
   app.get('/api/loans/mine', requireRole(denyJson, 'UNIT_PEMINJAM'), listMyLoansRoute(db));
 
-  // Decision 404 keeps the standard status/body but must not be cached (SPEC §3).
-  app.post(
-    '/api/loans/:loanId/decision',
-    requireRole(denyJson, 'STAFF_LAPANGAN', 'SUPERVISOR_SARPRAS'),
-    (request, response) => {
-      response.set('Cache-Control', 'no-store');
-      response.status(404).type('text/plain').send('Not found');
-    },
-  );
+  // US-09. The pending queue and the decision are for the asset's responsible officer only
+  // (SPEC-US-09 decision A): the role guard admits STAFF_LAPANGAN/SUPERVISOR_SARPRAS, ownership
+  // of every asset on the loan is checked in the handler.
+  app.get('/api/loans/pending', requireRole(denyJson, ...DECIDERS), listPendingLoansRoute(db));
+  app.post('/api/loans/:loanId/decision', requireRole(denyJson, ...DECIDERS), decideLoanRoute(db));
 
   // Must stay before express.static so the admin shell is never served to a non-admin.
   const adminPage = requireRole((response, status, code) => {

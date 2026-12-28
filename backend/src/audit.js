@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 // Append-only audit log (SPEC §2–§3). Callers run `withAudit` so the data change and its audit row share one
 // transaction: either both commit or neither does, and a failed audit insert rolls the data change back.
 
-export const ACTIONS = ['ASSET_UPDATE', 'ASSET_CREATE', 'ASSET_STATUS_CHANGE', 'ASSET_LOCATION_CHANGE', 'USER_ROLE_UPDATE', 'ROOM_CREATE', 'ROOM_UPDATE', 'ROOM_DEACTIVATE', 'ROOM_REACTIVATE', 'LOAN_CREATE'];
+export const ACTIONS = ['ASSET_UPDATE', 'ASSET_CREATE', 'ASSET_STATUS_CHANGE', 'ASSET_LOCATION_CHANGE', 'USER_ROLE_UPDATE', 'ROOM_CREATE', 'ROOM_UPDATE', 'ROOM_DEACTIVATE', 'ROOM_REACTIVATE', 'LOAN_CREATE', 'LOAN_APPROVE', 'LOAN_REJECT'];
 export const ENTITY_TYPES = ['ASSET', 'USER', 'ROOM', 'LOAN'];
 
 // One timestamp per request, used for both `created_at` and the `updated_at` the caller writes.
