@@ -223,8 +223,12 @@ test('every partial overlap is rejected, while ranges touching at an endpoint ar
   await withServer(async ({ baseUrl, db }) => {
     const peminjam = await login(baseUrl, 'loan.peminjam');
     insertAsset(db, { id: 'asset-overlap', number: 'AST-930' });
+    // Capture the blocking instants once: at() derives from Date.now(), so calling it again for a
+    // touching range would land milliseconds inside the blocking loan instead of exactly on its end.
+    const blockStart = at(7);
+    const blockEnd = at(9);
     insertLoan(db, {
-      id: 'loan-overlap', assetId: 'asset-overlap', status: 'DISETUJUI', startAt: at(7), endAt: at(9),
+      id: 'loan-overlap', assetId: 'asset-overlap', status: 'DISETUJUI', startAt: blockStart, endAt: blockEnd,
     });
 
     const overlapping = [
@@ -244,9 +248,12 @@ test('every partial overlap is rejected, while ranges touching at an endpoint ar
 
     // Half-open ranges: ending exactly when the blocking loan starts, and starting exactly when it
     // ends, are both free (the US-07 lock).
-    for (const [start, end, label] of [[5, 7, 'touches the start'], [9, 11, 'touches the end']]) {
+    for (const [startAt, endAt, label] of [
+      [at(5), blockStart, 'touches the start'],
+      [blockEnd, at(11), 'touches the end'],
+    ]) {
       const response = await submit(baseUrl, peminjam, validBody({
-        assetId: 'asset-overlap', startAt: at(start), endAt: at(end),
+        assetId: 'asset-overlap', startAt, endAt,
       }));
       assert.equal(response.status, 201, label);
       await response.json();
