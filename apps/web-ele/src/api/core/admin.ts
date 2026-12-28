@@ -5,9 +5,9 @@ import { apiRequest, roleNames, validUser, type User } from './auth.ts';
 export type AuditValue = boolean | null | number | string;
 export interface AuditEvent {
   id: string;
-  action: 'ASSET_CREATE' | 'ASSET_LOCATION_CHANGE' | 'ASSET_STATUS_CHANGE' | 'ASSET_UPDATE' | 'ROOM_CREATE' | 'ROOM_DEACTIVATE' | 'ROOM_REACTIVATE' | 'ROOM_UPDATE' | 'USER_ROLE_UPDATE';
+  action: 'ASSET_CREATE' | 'ASSET_LOCATION_CHANGE' | 'ASSET_STATUS_CHANGE' | 'ASSET_UPDATE' | 'LOAN_CREATE' | 'ROOM_CREATE' | 'ROOM_DEACTIVATE' | 'ROOM_REACTIVATE' | 'ROOM_UPDATE' | 'USER_ROLE_UPDATE';
   actor: { username: string; role: User['role'] };
-  entityType: 'ASSET' | 'ROOM' | 'USER';
+  entityType: 'ASSET' | 'LOAN' | 'ROOM' | 'USER';
   entityId: string;
   changes: Record<string, { before: AuditValue; after: AuditValue }>;
   createdAt: string;
@@ -22,9 +22,9 @@ export function validAuditEvent(event: unknown): event is AuditEvent {
       || typeof change[key] === 'boolean'
       || (typeof change[key] === 'number' && Number.isFinite(change[key])));
   return typeof value.id === 'string'
-    && ['ASSET_CREATE', 'ASSET_LOCATION_CHANGE', 'ASSET_STATUS_CHANGE', 'ASSET_UPDATE', 'ROOM_CREATE', 'ROOM_DEACTIVATE', 'ROOM_REACTIVATE', 'ROOM_UPDATE', 'USER_ROLE_UPDATE'].includes(value.action)
+    && ['ASSET_CREATE', 'ASSET_LOCATION_CHANGE', 'ASSET_STATUS_CHANGE', 'ASSET_UPDATE', 'LOAN_CREATE', 'ROOM_CREATE', 'ROOM_DEACTIVATE', 'ROOM_REACTIVATE', 'ROOM_UPDATE', 'USER_ROLE_UPDATE'].includes(value.action)
     && value.actor && typeof value.actor.username === 'string' && Object.hasOwn(roleNames, value.actor.role)
-    && ['ASSET', 'ROOM', 'USER'].includes(value.entityType)
+    && ['ASSET', 'LOAN', 'ROOM', 'USER'].includes(value.entityType)
     && typeof value.entityId === 'string'
     && value.changes && typeof value.changes === 'object' && !Array.isArray(value.changes)
     && Object.values(value.changes).every(validChange)
