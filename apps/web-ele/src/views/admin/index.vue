@@ -57,6 +57,7 @@ const actionNames: Record<AuditEvent['action'], string> = {
   ASSET_LOCATION_CHANGE: 'Perubahan lokasi aset',
   ASSET_STATUS_CHANGE: 'Perubahan status aset',
   ASSET_UPDATE: 'Perubahan aset',
+  LOAN_CREATE: 'Pengajuan peminjaman',
   ROOM_CREATE: 'Penambahan ruangan',
   ROOM_DEACTIVATE: 'Penonaktifan ruangan',
   ROOM_REACTIVATE: 'Pengaktifan kembali ruangan',
@@ -191,6 +192,7 @@ function formatValue(field: string, value: AuditValue) {
 
 const entityNames: Record<AuditEvent['entityType'], string> = {
   ASSET: 'Aset',
+  LOAN: 'Peminjaman',
   ROOM: 'Ruangan',
   USER: 'Pengguna',
 };
@@ -272,10 +274,11 @@ onMounted(() => {
             <ElOption label="Pengguna" value="USER" />
             <ElOption label="Aset" value="ASSET" />
             <ElOption label="Ruangan" value="ROOM" />
+            <ElOption label="Peminjaman" value="LOAN" />
           </ElSelect>
         </ElFormItem>
         <ElFormItem label="ID entitas (opsional)" class="mb-0">
-          <ElInput id="audit-entity-id" v-model="filterId" :disabled="auditLoading || !filterType" placeholder="ID pengguna, aset, atau ruangan" />
+          <ElInput id="audit-entity-id" v-model="filterId" :disabled="auditLoading || !filterType" placeholder="ID pengguna, aset, ruangan, atau peminjaman" />
         </ElFormItem>
         <ElFormItem class="mb-0">
           <div class="flex gap-2">
